@@ -19,7 +19,7 @@ this branch adds:
 
 - **Screen**: 64 × 16 characters (or 32 wide characters, bit 3 of port FFh), 6 × 12 dots per cell, 2 × 3 block
   graphics when bit 7 is set. Video RAM keeps 7 bits: bit 6 reads back as the NOR of bits 5 and 7, as on the real
-  board, so there is no lowercase. The 5 × 7 character set is drawn for the bench, not copied from the MCM6670.
+  board, so there is no lowercase. The 5 × 7 characters are read from the dot chart in Motorola's data sheet (the MCM6674, the preprogrammed version of the Model I's MCM6670), with the Model I's arrows at 5Bh–5Eh.
 - **Keyboard**: click the screen and type; Esc is BREAK, Home is CLEAR, the arrow keys are the arrows. Buttons hold
   the special keys, and **Type it** types a text into the machine at typing speed.
 - **TRS-80 panel**: load your own ROM (a 4K or 12K image, two 2K Level I chips one after the other, or a dump padded
