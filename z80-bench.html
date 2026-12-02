@@ -77,8 +77,16 @@ select, input[type=text] { font-family: var(--font-ui); font-size: 14px; backgro
 input.mono { font-size: 13px; }
 label.inline { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
 
-.screenwrap { background: #07090c; border-radius: 6px; padding: 10px; }
-#trsScreen { display: block; width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; border-radius: 3px; cursor: text; }
+#pScreen { grid-column: 1 / 4; }
+@media (min-width: 1181px) { .side { grid-row: 1 / span 2; grid-column: 4; } }
+@media (max-width: 1180px) { #pScreen { grid-column: 1 / -1; } }
+.scrrow { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.scrleft { flex: 3 1 480px; min-width: 0; max-width: var(--scrw, 880px); }
+.scrright { flex: 1 1 250px; max-width: 340px; min-width: 0; }
+.keyhead { font-weight: 600; font-size: 13px; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
+.keyhead .aside { font-weight: 400; color: var(--muted); }
+.screenwrap { background: #07090c; border-radius: 6px; padding: 12px; }
+#trsScreen { display: block; width: 100%; aspect-ratio: 4 / 3; outline: none; border-radius: 3px; cursor: text; }
 #trsScreen:focus { box-shadow: 0 0 0 2px var(--sel); }
 .scrinfo { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
 .scrinfo b { color: var(--fg); font-weight: 600; }
@@ -335,6 +343,25 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
   </div>
 
   <div class="grid">
+    <section class="panel" id="pScreen">
+      <h2>Screen <span class="aside"><span id="scrMode">64 × 16</span> · <label class="inline" for="scrSize">Size <select id="scrSize"><option value="640">Medium</option><option value="880" selected>Large</option><option value="0">Full width</option></select></label></span></h2>
+      <div class="scrrow">
+        <div class="scrleft">
+          <div class="screenwrap"><canvas id="trsScreen" width="768" height="576" tabindex="0" aria-label="TRS-80 screen: click it, then type"></canvas></div>
+          <div class="scrinfo"><span>Keyboard <b id="kbFocus">click the screen to type</b></span><span>Cassette motor <b id="cassMotor">off</b></span><span>Frame <b id="frameNo">0</b></span></div>
+        </div>
+        <div class="scrright" id="pKeys">
+          <div class="keyhead">Keyboard <span class="aside">the 53-key matrix at 3800h</span></div>
+          <div class="keyrow" id="keyBtns"></div>
+          <label class="inline" for="typeIn" style="margin-top:10px">Type into the TRS-80</label>
+          <textarea id="typeIn" spellcheck="false" placeholder="10 PRINT &quot;HELLO&quot;&#10;20 GOTO 10&#10;RUN"></textarea>
+          <div class="row"><button id="btnType" class="primary" type="button">Type it</button><span class="msg" id="typeMsg"></span></div>
+          <p class="hint">Click the screen and type: Esc is BREAK, Home is CLEAR, the arrow keys are the arrows, Backspace is the left arrow. The buttons hold a key down for as long as you press them; Type it presses the keys one by one at typing speed, with lines ending in ENTER.</p>
+          <p class="hint">The keyboard is not an ASCII encoder: each of its eight rows is one address line (3801h, 3802h, 3804h … 3880h) and each column one data bit, so the ROM scans it like memory.</p>
+        </div>
+      </div>
+      <p class="hint">64 characters by 16 lines from the 1K video RAM at 3C00h, or 32 wide characters when bit 3 of port FFh is set. Each cell is 6 × 12 dots: a 5 × 7 character, or 2 × 3 graphics blocks when bit 7 of the byte is set (what <span class="mono">SET</span> and <span class="mono">RESET</span> draw). The Model I keeps only 7 bits of each byte: bit 6 is made from bits 5 and 7, so there is no lowercase.</p>
+    </section>
     <div class="col">
       <section class="panel">
         <h2>Pinout <span class="aside">40-pin DIP · top view</span></h2>
@@ -393,22 +420,6 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
     </div>
 
     <div class="col">
-      <section class="panel" id="pScreen">
-        <h2>Screen <span class="aside" id="scrMode">64 × 16</span></h2>
-        <div class="screenwrap"><canvas id="trsScreen" width="384" height="192" tabindex="0" aria-label="TRS-80 screen: click it, then type"></canvas></div>
-        <div class="scrinfo"><span>Keyboard <b id="kbFocus">click the screen to type</b></span><span>Cassette motor <b id="cassMotor">off</b></span><span>Frame <b id="frameNo">0</b></span></div>
-        <p class="hint">64 characters by 16 lines from the 1K video RAM at 3C00h, or 32 wide characters when bit 3 of port FFh is set. Each cell is 6 × 12 dots: a 5 × 7 character, or 2 × 3 graphics blocks when bit 7 of the byte is set (what <span class="mono">SET</span> and <span class="mono">RESET</span> draw). The Model I keeps only 7 bits of each byte: bit 6 is made from bits 5 and 7, so there is no lowercase. Click the screen and type; Esc is BREAK, Home is CLEAR, the arrow keys are the arrows, Backspace is the left arrow.</p>
-      </section>
-
-      <section class="panel" id="pKeys">
-        <h2>Keyboard <span class="aside">the 53-key matrix at 3800h</span></h2>
-        <div class="keyrow" id="keyBtns"></div>
-        <label class="inline" for="typeIn" style="margin-top:10px">Type into the TRS-80</label>
-        <textarea id="typeIn" spellcheck="false" placeholder="10 PRINT &quot;HELLO&quot;&#10;20 GOTO 10&#10;RUN"></textarea>
-        <div class="row"><button id="btnType" class="primary" type="button">Type it</button><span class="msg" id="typeMsg"></span></div>
-        <p class="hint">The keyboard is not an ASCII encoder: each of the eight rows is one address line (3801h, 3802h, 3804h … 3880h) and each column one data bit, so the ROM scans it like memory. The buttons hold a key down for as long as you press them; Type it presses the keys one by one at typing speed, with lines ending in ENTER.</p>
-      </section>
-
       <section class="panel">
         <h2>Disassembly <span class="aside">click a line to cycle:<span class="bpkey" aria-hidden="true"></span>break at<span class="bpkey after" aria-hidden="true"></span>break after · off</span></h2>
         <div class="vscroll" id="disView" tabindex="0" aria-label="Disassembly"><div class="vspace"><div class="vrows dis" id="dis"></div></div></div>
@@ -1845,11 +1856,10 @@ function powerCycle(quiet) {
 const scr = { ctx: null, img: null };
 let frameNo = 0, lastFrameT = 0;
 function drawScreen() {
-  if (!scr.ctx) { const c = $('trsScreen'); scr.ctx = c.getContext('2d'); scr.img = scr.ctx.createImageData(384, 192); }
+  if (!scr.ctx) { const c = $('trsScreen'); scr.ctx = c.getContext('2d'); scr.off = document.createElement('canvas'); scr.off.width = 384; scr.off.height = 192; scr.octx = scr.off.getContext('2d'); scr.img = scr.octx.createImageData(384, 192); }
   const dark = !document.documentElement.classList.contains('light');
   trs.render(scr.img.data, [214, 232, 255], [6, 8, 12]);
-  scr.ctx.putImageData(scr.img, 0, 0);
-  const c = $('trsScreen'); c.style.imageRendering = c.clientWidth < 384 ? 'auto' : 'pixelated';
+  scr.octx.putImageData(scr.img, 0, 0); scr.ctx.imageSmoothingEnabled = false; scr.ctx.drawImage(scr.off, 0, 0, 768, 576);
   $('scrMode').textContent = trs.modesel ? '32 × 16 (wide characters)' : '64 × 16';
   $('cassMotor').textContent = trs.motor ? 'on' : 'off';
   frameNo = Math.floor(tTotal / TRS.FRAME_T); $('frameNo').textContent = frameNo.toLocaleString('en-AU');
@@ -1891,6 +1901,10 @@ function typeNext() {
 function bindTrs() {
   $('btnTrsReset').onclick = () => { trs.resetButton(); setStatus('RESET switch: /NMI sent, the ROM restarts at 0066h'); if (!running) startRun(); };
   $('btnPower').onclick = () => powerCycle(false);
+  const setSize = v => { document.documentElement.style.setProperty('--scrw', +v ? v + 'px' : 'none'); $('scrSize').value = v; try { localStorage.setItem('trs80bench.scrSize', v); } catch (e) {} };
+  let sz = null; try { sz = localStorage.getItem('trs80bench.scrSize'); } catch (e) {}
+  setSize(['640', '880', '0'].includes(sz) ? sz : '880');
+  $('scrSize').onchange = () => setSize($('scrSize').value);
   $('btnRom').onclick = () => $('romIn').click();
   $('romIn').onchange = () => { romFile($('romIn').files[0]); $('romIn').value = ''; };
   $('btnRomClear').onclick = () => { try { localStorage.removeItem(LS_ROM); } catch (e) {} romName = null; trs.setRom(new Uint8Array(0)); $('romMsg').textContent = 'ROM removed from this browser.'; romUi(); powerCycle(true); };
