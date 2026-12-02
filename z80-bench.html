@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Z80 Bench</title>
+<title>TRS-80 Model I Bench</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -77,6 +77,15 @@ select, input[type=text] { font-family: var(--font-ui); font-size: 14px; backgro
 input.mono { font-size: 13px; }
 label.inline { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
 
+.screenwrap { background: #07090c; border-radius: 6px; padding: 10px; }
+#trsScreen { display: block; width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; image-rendering: crisp-edges; outline: none; border-radius: 3px; cursor: text; }
+#trsScreen:focus { box-shadow: 0 0 0 2px var(--sel); }
+.scrinfo { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+.scrinfo b { color: var(--fg); font-weight: 600; }
+.keyrow { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.keyrow button { min-width: 54px; }
+.keyrow button.down { background: var(--sel); color: #fff; }
+#typeIn { width: 100%; min-height: 58px; font-family: var(--font-mono); font-size: 13px; }
 .grid { display: grid; grid-template-columns: minmax(340px, 440px) minmax(280px, 1fr) minmax(350px, 1.1fr) auto; gap: 14px; align-items: start; }
 .side { display: flex; flex-direction: column; align-items: flex-end; gap: 14px; min-width: 0; }
 .side .panel { width: 380px; max-width: 100%; }
@@ -295,7 +304,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 
 <div class="wrap">
   <header class="top">
-    <h1>Z80 Bench <span>· CPU and bus debugger</span></h1>
+    <h1>TRS-80 Model I Bench <span>· Z80 Bench with the Model I's memory, screen and keyboard</span></h1>
     <div id="status" class="status">Ready</div>
     <div class="counters">
       <span>T-states <b id="cntT">0</b></span>
@@ -306,10 +315,12 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 
   <div class="toolbar">
     <button id="btnReset">Reset CPU</button>
-    <button id="btnMaster" type="button" title="Clears ROM, RAM, every breakpoint and stop, and returns all input pins to their normal level, then resets the CPU. Your source in the editor is kept.">Master reset</button>
+    <button id="btnMaster" type="button" title="Clears RAM and video RAM, every breakpoint and stop, and returns all input pins to their normal level, then resets the CPU. The ROM and your source in the editor are kept.">Master reset</button>
     <button id="btnClock" class="primary" title="Pulse CLK once: advances one T-state">Clock 1 T-state<kbd>C</kbd></button>
     <button id="btnStep" class="primary" title="Run until the current instruction finishes">Step instruction<kbd>S</kbd></button>
     <button id="btnRun">Run<kbd>R</kbd></button>
+    <button id="btnTrsReset" type="button" title="The RESET switch at the back of the keyboard: it pulls /NMI, and the ROM restarts BASIC at 0066h without clearing the program">RESET switch</button>
+    <button id="btnPower" type="button" title="Switch the TRS-80 off and on: RAM and video RAM fill with random bytes, the CPU starts at 0000h">Power off and on</button>
     <label class="inline" for="speed">Speed
       <select id="speed">
         <option value="5">Clock 5 Hz</option>
@@ -317,7 +328,8 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
         <option value="1000">Clock 1 kHz</option>
         <option value="5000">Clock 5 kHz</option>
         <option value="10000">Clock 10 kHz</option>
-        <option value="max" selected>Full speed</option>
+        <option value="real" selected>Real speed (1.774 MHz)</option>
+        <option value="max">Full speed</option>
       </select>
     </label>
   </div>
@@ -337,6 +349,21 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
         </dl>
         <p class="hint">Clicking CLK pulses one clock. /INT is level-sensitive, /NMI triggers on a falling edge. Holding /WAIT low inserts wait states; /BUSREQ low floats the buses at the end of the current machine cycle; /RESET low holds the CPU in reset.</p>
         <p class="hint">Click an address, data or control pin (MREQ, IORQ, RD, WR, M1, HALT) to give it a fault, or right-click an input or CLK: disconnected (it floats high, so the memory and ports see a 1), or held high or low. With no other chips on this bench, each pin is a line of its own; an address pin fault makes every access go to the wrong place, a data pin fault changes that bit of every byte read or written; a fault on an input overrides the level you set, and one on CLK stops the clock. Faults are listed under the chip and in the Debug pane, and removed there.</p>
+      </section>
+
+      <section class="panel" id="pRom">
+        <h2>TRS-80 <span class="aside" id="romInfo">no ROM loaded</span></h2>
+        <div class="row"><button id="btnRom" class="primary" type="button">Load ROM…</button><button id="btnRomClear" type="button" hidden>Remove ROM</button><input type="file" id="romIn" hidden accept=".rom,.bin,.zip"></div>
+        <div class="fieldgrid" style="margin-top:8px">
+          <label for="ramK">RAM</label>
+          <select id="ramK">
+            <option value="4">4K (4000–4FFF)</option>
+            <option value="16" selected>16K (4000–7FFF)</option>
+            <option value="48">48K (4000–FFFF, with an Expansion Interface)</option>
+          </select>
+        </div>
+        <div class="msg" id="romMsg"></div>
+        <p class="hint">Load the ROM of your own machine: Level I is 4K (two 2K chips, or one 4K file), Level II is 12K. The bench keeps it in this browser only; it is Tandy / Microsoft copyright, so it is not included. Without a ROM the bench runs whatever you load in Program at 0000h, as a bare Model I board.</p>
       </section>
 
       <section class="panel">
@@ -366,6 +393,22 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
     </div>
 
     <div class="col">
+      <section class="panel" id="pScreen">
+        <h2>Screen <span class="aside" id="scrMode">64 × 16</span></h2>
+        <div class="screenwrap"><canvas id="trsScreen" width="384" height="192" tabindex="0" aria-label="TRS-80 screen: click it, then type"></canvas></div>
+        <div class="scrinfo"><span>Keyboard <b id="kbFocus">click the screen to type</b></span><span>Cassette motor <b id="cassMotor">off</b></span><span>Frame <b id="frameNo">0</b></span></div>
+        <p class="hint">64 characters by 16 lines from the 1K video RAM at 3C00h, or 32 wide characters when bit 3 of port FFh is set. Each cell is 6 × 12 dots: a 5 × 7 character, or 2 × 3 graphics blocks when bit 7 of the byte is set (what <span class="mono">SET</span> and <span class="mono">RESET</span> draw). The Model I keeps only 7 bits of each byte: bit 6 is made from bits 5 and 7, so there is no lowercase. Click the screen and type; Esc is BREAK, Home is CLEAR, the arrow keys are the arrows, Backspace is the left arrow.</p>
+      </section>
+
+      <section class="panel" id="pKeys">
+        <h2>Keyboard <span class="aside">the 53-key matrix at 3800h</span></h2>
+        <div class="keyrow" id="keyBtns"></div>
+        <label class="inline" for="typeIn" style="margin-top:10px">Type into the TRS-80</label>
+        <textarea id="typeIn" spellcheck="false" placeholder="10 PRINT &quot;HELLO&quot;&#10;20 GOTO 10&#10;RUN"></textarea>
+        <div class="row"><button id="btnType" class="primary" type="button">Type it</button><span class="msg" id="typeMsg"></span></div>
+        <p class="hint">The keyboard is not an ASCII encoder: each of the eight rows is one address line (3801h, 3802h, 3804h … 3880h) and each column one data bit, so the ROM scans it like memory. The buttons hold a key down for as long as you press them; Type it presses the keys one by one at typing speed, with lines ending in ENTER.</p>
+      </section>
+
       <section class="panel">
         <h2>Disassembly <span class="aside">click a line to cycle:<span class="bpkey" aria-hidden="true"></span>break at<span class="bpkey after" aria-hidden="true"></span>break after · off</span></h2>
         <div class="vscroll" id="disView" tabindex="0" aria-label="Disassembly"><div class="vspace"><div class="vrows dis" id="dis"></div></div></div>
@@ -445,34 +488,16 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 
       <section class="panel" id="pSystem">
         <h2>System<button class="fold" type="button" aria-expanded="true" title="Collapse">»</button></h2>
-        <div class="fieldgrid">
-          <label for="memSize">Installed memory</label>
-          <select id="memSize">
-            <option value="1024">1 KB (0000–03FF)</option>
-            <option value="2048">2 KB (0000–07FF)</option>
-            <option value="4096" selected>4 KB (0000–0FFF)</option>
-            <option value="8192">8 KB (0000–1FFF)</option>
-            <option value="16384">16 KB (0000–3FFF)</option>
-            <option value="32768">32 KB (0000–7FFF)</option>
-            <option value="49152">48 KB (0000–BFFF)</option>
-            <option value="65536">64 KB (0000–FFFF)</option>
-          </select>
-          <label for="unmapped">Above top of memory</label>
-          <select id="unmapped">
-            <option value="ff">Reads return FFh, writes ignored</option>
-            <option value="mirror">Mirrors installed memory</option>
-          </select>
-          <label for="intVec">Data bus during INT ack</label>
-          <input id="intVec" type="text" class="mono" value="FF" size="3" maxlength="2" title="Byte the interrupting device places on the bus. IM 0: an RST opcode. IM 2: low byte of the vector table address.">
-          <label for="inDefault">IN reads return</label>
-          <input id="inDefault" type="text" class="mono" value="FF" size="3" maxlength="2" title="Byte returned by IN for ports with no value set below">
-        </div>
-        <div class="row">
-          <label class="inline" for="portNo">Port <input id="portNo" type="text" class="mono" value="02" size="3" maxlength="2"></label>
-          <label class="inline" for="portVal">returns <input id="portVal" type="text" class="mono" value="5A" size="3" maxlength="2"></label>
-          <button id="btnPort">Set input port</button>
-        </div>
-        <div class="msg" id="portList"></div>
+        <table class="memmap mono" style="font-size:12.5px;width:100%;border-collapse:collapse">
+          <tr><td>0000–0FFF</td><td>ROM, Level I (4K)</td></tr>
+          <tr><td>0000–2FFF</td><td>ROM, Level II (12K)</td></tr>
+          <tr><td>3800–3BFF</td><td>Keyboard matrix (rows on A0–A7)</td></tr>
+          <tr><td>3C00–3FFF</td><td>Video RAM, 1K × 7 bits</td></tr>
+          <tr><td>4000–</td><td>RAM (4K, 16K or 48K)</td></tr>
+          <tr><td>Port FFh out</td><td>D0–D1 cassette, D2 motor, D3 32 chars</td></tr>
+          <tr><td>Port FFh in</td><td>D7 cassette input, D6 MODESEL</td></tr>
+        </table>
+        <p class="hint">CPU clock 10.6445 MHz ÷ 6 = 1.774 MHz with no wait states; 264 lines of 112 clocks make a 60 Hz frame. The bare Model I uses no interrupts: /INT only comes from the Expansion Interface. Nothing else answers on the bus, so reads with no memory behind them return FFh.</p>
       </section>
     </div>
   </div>
@@ -480,25 +505,54 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 
 <script src="src/z80core.js"></script>
 <script src="src/z80asm.js"></script>
+<script src="src/trs80.js"></script>
 <script>
 (() => {
 const $ = id => document.getElementById(id);
-const SAMPLE_ASM = `; Sample program: counts on output port 01h
-; and keeps a copy of the count in memory.
-; Code starts at the Load at address (or use ORG).
-PORT    EQU  01h
-start:  ld   sp,1000h       ; stack at top of 4 KB
-        ld   a,0
-loop:   out  (PORT),a
-        inc  a
-        ld   (count),a
-        call copy
-        jr   loop
-
-copy:   ld   b,a            ; subroutine
-        ret
-
-count:  db   0              ; RAM variable
+const SAMPLE_ASM = `; Sample program for a bare TRS-80 Model I (no ROM): it runs from 0000h.
+; It writes a title to the video RAM at 3C00h, then shows the keyboard matrix:
+; each of the 8 rows (3801h, 3802h ... 3880h) as a graphics cell per key.
+        ORG  0000h
+        ld   sp,4100h
+        ld   hl,3C00h       ; clear the screen
+        ld   de,3C01h
+        ld   bc,03FFh
+        ld   (hl),' '
+        ldir
+        ld   hl,title       ; title on line 0
+        ld   de,3C00h
+copy:   ld   a,(hl)
+        or   a
+        jr   z,scan
+        ld   (de),a
+        inc  hl
+        inc  de
+        jr   copy
+scan:   ld   hl,3801h       ; row address: one bit of A0-A7 per row
+        ld   de,3C80h       ; draw at line 2
+row:    ld   a,(hl)         ; read the row: one bit per key held
+        ld   b,8
+bit:    rrca
+        ld   c,80h          ; graphics cell, all blocks off
+        jr   nc,up
+        ld   c,0BFh         ; all six blocks lit: key down
+up:     ex   de,hl
+        ld   (hl),c
+        inc  hl
+        inc  hl
+        ex   de,hl
+        djnz bit
+        push hl             ; next screen line
+        ld   hl,64-16
+        add  hl,de
+        ex   de,hl
+        pop  hl
+        ld   a,l
+        add  a,a            ; next row bit
+        ld   l,a
+        jr   nz,row
+        jr   scan
+title:  db   'TRS-80 MODEL I BENCH: NO ROM. PRESS KEYS (CLICK THE SCREEN FIRST)',0
 `;
 const SAMPLE = `; Sample program: counts on output port 01h
 ; and keeps a copy of the count at 0100h.
@@ -514,22 +568,22 @@ C9         ; 0011  RET
 `;
 
 // ---------- system ----------
-const mem = new Uint8Array(65536);
-let memSize = 4096, mirror = false;
+const trs = new TRS80(null, { ramK: 16 });
 const portIn = new Map();
-let inDefault = 0xFF;
 const portOut = new Map();
 const ioLog = [];
 let lastWrites = new Set();
 
 const bus = {
-  read(a) { if (a < memSize) return mem[a]; return mirror ? mem[a % memSize] : 0xFF; },
-  write(a, v) { disDirty = true; if (a < memSize) mem[a] = v; else if (mirror) mem[a % memSize] = v; },
-  input(p) { const lo = p & 0xFF; const v = portIn.has(lo) ? portIn.get(lo) : inDefault; ioLog.push({ dir: 'IN', p, v, t: tTotal }); trimLog(); return v; },
-  output(p, v) { portOut.set(p & 0xFF, v); ioLog.push({ dir: 'OUT', p, v, t: tTotal }); trimLog(); }
+  read(a) { return trs.read(a & 0xFFFF); },
+  peek(a) { return trs.peek(a & 0xFFFF); },
+  write(a, v) { disDirty = true; trs.write(a & 0xFFFF, v & 0xFF); },
+  input(p) { const v = trs.input(p); if ((p & 0xFF) === 0xFF && trs.motor) { /* cassette polling is too busy to log */ } else { ioLog.push({ dir: 'IN', p, v, t: tTotal }); trimLog(); } return v; },
+  output(p, v) { trs.output(p, v); portOut.set(p & 0xFF, v); ioLog.push({ dir: 'OUT', p, v, t: tTotal }); trimLog(); }
 };
 function trimLog() { if (ioLog.length > 60) ioLog.splice(0, ioLog.length - 60); }
 const cpu = new Z80(bus);
+trs.cpu = cpu;
 
 // ---------- pin faults on the processor's bus pins ----------
 // With no other chips on this bench, each pin is a line of its own: a fault is the pin disconnected (it floats high:
@@ -773,7 +827,7 @@ function tick0() {
 function midInstruction() { return timeline && ti < timeline.length; }
 
 // ---------- controls ----------
-let running = false, runRate = 'max', lastFrame = 0, acc = 0;
+let running = false, runRate = 'real', lastFrame = 0, acc = 0;
 function setStatus(text, warn, run) {
   const el = $('status'); el.textContent = text;
   el.className = 'status' + (warn ? ' warn' : run ? ' run' : '');
@@ -843,7 +897,7 @@ function checkBoundary() {
 function frame(now) {
   if (!running) return;
   const dt = Math.min(100, now - lastFrame); lastFrame = now;
-  if (runRate !== 'max') {
+  if (runRate !== 'max' && runRate !== 'real') {
     acc += dt * (+runRate) / 1000;
     let n = Math.floor(acc); acc -= n;
     let stall = null;
@@ -859,13 +913,16 @@ function frame(now) {
     requestAnimationFrame(frame);
     return;
   }
-  // full speed
+  // full speed, or real speed: as many T-states as 1.774 MHz gives for the time since the last frame
   const t0 = performance.now();
   let last = null, stall = null;
-  while (performance.now() - t0 < 12) {
-    for (let k = 0; k < 400; k++) {
+  const budget = runRate === 'real' ? dt * TRS.CPU_HZ / 1000 : Infinity;
+  let spent = 0;
+  while (performance.now() - t0 < 12 && spent < budget) {
+    for (let k = 0; k < 400 && spent < budget; k++) {
+      if (typeQ.length && tTotal >= typeAt) typeNext();
       if (pinWatches.size || busWatches.size || pins.wait === 0 || pins.busreq === 0 || pins.reset === 0 || midInstruction() || waitT) {
-        const r = tick();
+        const r = tick(); spent++;
         if (pinHit) { watchStop(takePin()); return; }
         if (r === 'done') { const wn = stopCheck(); if (wn != null) { watchStop(wn); return; } if (checkBoundary()) return; }
         if (r === 'wait' || r === 'busreq' || r === 'reset' || r === 'noclock') { stall = r; break; }
@@ -874,7 +931,7 @@ function frame(now) {
       const pc = cpu.pc;
       const wb = watches.size ? regVals(cpu) : null, mb = memWatches.size ? memVals() : null;
       const cyc = cpu.step();
-      tTotal += cycleT(cyc); instrCount++; last = cyc;
+      const ct = cycleT(cyc); tTotal += ct; spent += ct; instrCount++; last = cyc;
       if (checkBoundary()) { finishFast(last, pc); return; }
       if (wb) { const wn = watchHit(wb); if (wn != null) { finishFast(last, pc); watchStop(wn); return; } }
       if (mb) { const mh = memHit(mb); if (mh) { finishFast(last, pc); watchStop(mh); return; } }
@@ -885,7 +942,7 @@ function frame(now) {
     if (stall) break;
   }
   if (last) finishFast(last, last.pc);
-  if (stall) stalledMsg(stall); else setStatus('Running at full speed', false, true);
+  if (stall) stalledMsg(stall); else setStatus(runRate === 'real' ? 'Running at 1.774 MHz' : 'Running at full speed', false, true);
   render();
   requestAnimationFrame(frame);
 }
@@ -1059,7 +1116,7 @@ function renderMem(focus) {
     let asc = '';
     for (let c = 0; c < 16; c++) {
       const a = (base + c) & 0xFFFF;
-      const mapped = a < memSize || mirror;
+      const mapped = trsMapped(a);
       const v = bus.read(a);
       const cls = ['b', c === 8 ? 'gap' : '', !mapped ? 'un' : '', pcSet.has(a) ? 'pc' : '', lastWrites.has(a) ? 'wr' : '', memWatches.has(a) ? 'mw' : '', a === s.sp ? 'sp' : ''].join(' ');
       html += `<td class="${cls}" data-a="${a}">${mapped ? h2(v) : '··'}</td>`;
@@ -1069,7 +1126,7 @@ function renderMem(focus) {
   }
   const tab = $('mem'); tab.style.top = first * MEM_ROW + 'px'; tab.innerHTML = html;
   if (document.activeElement !== $('memFrom')) $('memFrom').value = h4(Math.floor(view.scrollTop / MEM_ROW) * 16);
-  $('memInfo').textContent = (memSize / 1024) + ' KB installed';
+  $('memInfo').textContent = (trs.level === 'none' ? 'no ROM, ' : trs.level === 'program' ? 'your program at 0000h, ' : trs.level + ' ROM, ') + trs.ramK + 'K RAM';
 }
 function renderIO() {
   const lat = $('latches');
@@ -1079,13 +1136,11 @@ function renderIO() {
     return `<div class="latch"><span>Port ${h2(p)}h</span><span class="leds">${leds}</span><span>${h2(v)}h  ${v.toString(2).padStart(8, '0')}b</span></div>`;
   }).join('');
   $('iolog').innerHTML = ioLog.slice(-14).reverse().map(e => `<div>${e.dir === 'OUT' ? 'OUT' : 'IN '} port <b>${h2(e.p & 0xFF)}h</b> ${e.dir === 'OUT' ? '←' : '→'} <b>${h2(e.v)}h</b>  <span>(A15–A8 ${h2(e.p >> 8)}h, T ${e.t})</span></div>`).join('') || '';
-  const pl = [...portIn.entries()].sort((a, b) => a[0] - b[0]).map(([p, v]) => `${h2(p)}h→${h2(v)}h`).join('  ');
-  $('portList').textContent = pl ? 'Input ports: ' + pl + '  (click Set with an empty value to remove)' : '';
 }
 function render() {
   const pcNow = regsView().pc, focus = pcNow !== lastFocusPc || tTotal !== lastFocusT;
   lastFocusPc = pcNow; lastFocusT = tTotal;
-  renderPins(); renderRegs(); renderStops(); renderDebug(); bmpDraw(); renderTiming(); renderDis(focus); renderMem(focus); renderIO();
+  renderPins(); renderRegs(); renderStops(); renderDebug(); bmpDraw(); renderTiming(); renderDis(focus); renderMem(focus); renderIO(); drawScreen();
   $('cntPC').textContent = h4(pcNow) + 'h';
   $('cntT').textContent = tTotal.toLocaleString('en-AU');
   $('cntI').textContent = instrCount.toLocaleString('en-AU');
@@ -1095,7 +1150,8 @@ function render() {
 // ---------- scrolling memory and disassembly views ----------
 const MEM_ROW = 20, DIS_ROW = 22;
 const peekB = a => bus.read(a & 0xFFFF);
-const MAPPED = a => a < memSize || mirror;
+function trsMapped(a) { return a < trs.romEnd || (a >= 0x3800 && a < trs.ramTop()); }
+const MAPPED = trsMapped;
 let disLines = [], disDirty = true, disBuiltAt = 0, lastFocusPc = -1, lastFocusT = -1, memPending = null;
 // linear disassembly of all mapped memory, re-aligned so the PC always starts a line
 function buildDis(pc) {
@@ -1186,7 +1242,7 @@ function setMode(m) {
   $('btnToHex').hidden = !asm;
   $('btnLoad').textContent = asm ? 'Assemble and load' : 'Load into memory';
   $('loadMsg').textContent = ''; $('loadMsg').className = 'msg';
-  try { localStorage.setItem('z80bench.mode', m); } catch (e) {}
+  try { localStorage.setItem('trs80bench.mode', m); } catch (e) {}
 }
 function selectLine(ta, line) {
   const lines = ta.value.split('\n');
@@ -1201,14 +1257,14 @@ function readLoadAddr() {
     $('loadAddr').focus(); return null;
   }
   $('loadAddr').value = h4(v);
-  try { localStorage.setItem('z80bench.loadAddr', h4(v)); } catch (e) {}
+  try { localStorage.setItem('trs80bench.loadAddr', h4(v)); } catch (e) {}
   return v;
 }
 function assembleSource() {
   const base = readLoadAddr(); if (base === null) return null;
   const r = assemble($('asmIn').value, base);
   r.base = base;
-  try { localStorage.setItem('z80bench.asm', $('asmIn').value); } catch (e) {}
+  try { localStorage.setItem('trs80bench.asm', $('asmIn').value); } catch (e) {}
   if (r.errors.length) {
     const msg = $('loadMsg'); msg.className = 'msg err';
     msg.textContent = 'Not assembled. ' + r.errors.slice(0, 4).map(e => `Line ${e.line}: ${e.msg}`).join('. ') + (r.errors.length > 4 ? ` (+${r.errors.length - 4} more)` : '') + '.';
@@ -1220,16 +1276,16 @@ function assembleSource() {
 }
 function loadChunks(chunks, note, tail) {
   const msg = $('loadMsg');
-  if ($('clearFirst').checked) mem.fill(0);
+  if ($('clearFirst').checked) { trs.ram.fill(0); if (!romName) { trs.setRom(new Uint8Array(0x3000)); trs.level = 'program'; } }
   let total = 0, outside = 0; const ranges = [];
   for (const c of chunks) {
-    c.bytes.forEach((v, i) => { const a = (c.addr + i) & 0xFFFF; if (a >= memSize) outside++; mem[a] = v; });
+    c.bytes.forEach((v, i) => { const a = (c.addr + i) & 0xFFFF; if (!trsPoke(a, v)) outside++; });
     total += c.bytes.length; ranges.push(h4(c.addr) + '–' + h4((c.addr + c.bytes.length - 1) & 0xFFFF));
   }
   if ($('resetAfter').checked) { resetCPU(); cpu.pc = chunks[0].addr; disStart = cpu.pc; memScrollTo(chunks[0].addr); disDirty = true; setStatus('Program loaded, CPU reset, PC = ' + h4(cpu.pc) + 'h'); }
   portOut.clear(); ioLog.length = 0;
   msg.className = outside ? 'msg err' : 'msg ok';
-  msg.textContent = (note || '') + `Loaded ${total} byte${total === 1 ? '' : 's'} at ${ranges.join(', ')}.` + (outside ? ` ${outside} byte(s) fall above installed memory and won't be visible to the CPU; raise Installed memory in the System panel.` : '') + (tail || '');
+  msg.textContent = (note || '') + `Loaded ${total} byte${total === 1 ? '' : 's'} at ${ranges.join(', ')}.` + (outside ? ` ${outside} byte(s) fall above installed memory and fall where the Model I has no memory (1000h–37FFh with a Level I ROM, or above the RAM); raise RAM in the TRS-80 panel.` : '') + (tail || '');
   render();
 }
 let importedName = null;
@@ -1244,7 +1300,7 @@ function loadProgram(fromUser) {
   const { chunks, errors } = parseHex($('hexIn').value, start & 0xFFFF);
   if (errors.length) { msg.className = 'msg err'; msg.textContent = 'Not loaded. ' + errors.slice(0, 3).join('; ') + (errors.length > 3 ? ` (+${errors.length - 3} more)` : ''); return; }
   if (!chunks.length) { msg.className = 'msg err'; msg.textContent = 'No bytes found to load.'; return; }
-  try { localStorage.setItem('z80bench.hex', $('hexIn').value); } catch (e) {}
+  try { localStorage.setItem('trs80bench.hex', $('hexIn').value); } catch (e) {}
   const intel = $('hexIn').value.split(/\r?\n/).some(l => l.trim().startsWith(':'));
   const dis = fromUser ? showDisassembly(chunks, importedName) : '';
   loadChunks(chunks, '', (intel && chunks[0].addr !== start ? ' (Intel HEX records carry their own addresses, so Load at is not used.)' : '') + dis);
@@ -1277,7 +1333,7 @@ const DIS = {
   db: 'DB  ', byte: v => '0' + h2(v) + 'h',
   jump: /^(JP|JR|CALL|DJNZ)\b.*?\b0?(?<t>[0-9A-F]{4})h$/, target: /\b0?[0-9A-F]{4}h$/
 };
-const LS_ASM = 'z80bench.asm';
+const LS_ASM = 'trs80bench.asm';
 
 // ---------- disassemble loaded code into the Assembly tab ----------
 let prevAsm = null, hexFromAsm = null;
@@ -1409,16 +1465,7 @@ function bind() {
   $('hexIn').addEventListener('input', () => { hexFromAsm = null; });
   $('modeAsm').onclick = () => setMode('asm');
   $('modeHex').onclick = () => setMode('hex');
-  $('memSize').onchange = () => { memSize = +$('memSize').value; disDirty = true; render(); };
-  $('unmapped').onchange = () => { mirror = $('unmapped').value === 'mirror'; disDirty = true; render(); };
-  hexField('intVec', v => { cpu.intVector = v; });
-  hexField('inDefault', v => { inDefault = v; });
-  $('btnPort').onclick = () => {
-    const p = parseInt($('portNo').value, 16), v = parseInt($('portVal').value, 16);
-    if (isNaN(p)) return;
-    if (isNaN(v)) portIn.delete(p & 0xFF); else portIn.set(p & 0xFF, v & 0xFF);
-    render();
-  };
+  bindTrs();
   $('imSel').onchange = () => { cpu.im = +$('imSel').value; render(); };
   let scrollRaf = 0;
   const onScroll = fn => () => { if (scrollRaf) return; scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; fn(); }); };
@@ -1444,7 +1491,7 @@ function bind() {
     inp.addEventListener('blur', () => commit(true));
   });
   document.addEventListener('keydown', e => {
-    if (e.target.closest('input, textarea, select') || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.closest('input, textarea, select, #trsScreen') || e.ctrlKey || e.metaKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 'c') { e.preventDefault(); pulseClock(); }
     else if (k === 's') { e.preventDefault(); stepInstruction(); }
@@ -1452,7 +1499,7 @@ function bind() {
   });
   // snapshot register values at the start of each user action so changes highlight
   for (const id of ['btnClock', 'btnStep', 'btnRun']) $(id).addEventListener('pointerdown', snapshotPrevRegs, true);
-  document.addEventListener('keydown', e => { if (!e.target.closest('input, textarea, select') && 'csr'.includes(e.key.toLowerCase())) snapshotPrevRegs(); }, true);
+  document.addEventListener('keydown', e => { if (!e.target.closest('input, textarea, select, #trsScreen') && 'csr'.includes(e.key.toLowerCase())) snapshotPrevRegs(); }, true);
   $('chip').addEventListener('pointerdown', e => { if (e.target.closest('[data-pin="CLK"]')) snapshotPrevRegs(); }, true);
 }
 
@@ -1613,7 +1660,7 @@ $('dbgClear').onclick = () => { for (const n of Object.keys(pinF)) delete pinF[n
 // Each byte is a row of 8 pixels (bit 7 on the left); each strip is one 256-byte page, top to bottom; a band holds
 // 32 pages (8K). An 8-pixel margin above each band carries the markers. A band is only redrawn when its bytes,
 // the theme or a marker changes, and at most four times a second while running.
-const BMP = { size: 0x10000, read: a => mem[a], has: () => true, what: 'memory' };
+const BMP = { size: 0x10000, read: a => trs.peek(a), has: a => trsMapped(a), what: 'memory' };
 const BMP_TOP = 8, BMP_BAND = 0x2000, bmpBands = [];
 let bmpAt = 0, bmpTheme = '', bmpInk = [0, 0, 0], bmpPaper = [255, 255, 255];
 function bmpAddr(e, band) {
@@ -1718,10 +1765,10 @@ function masterReset() {
   $('dbgClear').onclick();
   for (const k of Object.keys(pins)) pinsU[k] = 1; syncPins();
   cpu.nmiPending = false;
-  mem.fill(0);
+  trs.ram.fill(0); trs.vram.fill(0x20); typeQ.length = 0; trs.releaseAll();
   resetCPU();
   if (typeof disDirty !== 'undefined') disDirty = true;
-  setStatus('Master reset: ROM and RAM (all 64K) cleared; all breakpoints and stops removed; input pins released');
+  setStatus('Master reset: RAM and video RAM cleared (the ROM is kept); all breakpoints and stops removed; input pins released');
   render();
 }
 let masterArm = null;
@@ -1742,16 +1789,152 @@ for (const sec of document.querySelectorAll('.side .panel')) {
   sec.addEventListener('click', () => { if (sec.classList.contains('collapsed')) toggle(); });
 }
 
+// ---------- TRS-80: ROM, screen, keyboard ----------
+let romName = null;
+const LS_ROM = 'trs80bench.rom', LS_RAM = 'trs80bench.ramK';
+function trsPoke(a, v) {         // Program loads: ROM area (as if burning the chips), video RAM or RAM
+  if (a < 0x3000) { if (a >= trs.rom.length) { const r = new Uint8Array(0x3000); r.set(trs.rom); const lv = trs.level; trs.setRom(r); trs.level = lv === 'none' ? 'program' : lv; } trs.rom[a] = v; return a < trs.romEnd; }
+  if (a >= 0x3C00 && a < 0x4000) { trs.write(a, v); return true; }
+  if (a >= 0x4000 && a < trs.ramTop()) { trs.write(a, v); return true; }
+  return false;
+}
+function romCrc(b) { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1; } return (~c >>> 0).toString(16).padStart(8, '0'); }
+const KNOWN_ROMS = { '70d06dff': 'Level I' };
+function trimRom(b) {           // dumps padded to a larger chip: drop trailing blank 2K pages and repeats
+  let n = b.length;
+  while (n > 2048 && b.slice(n - 2048, n).every(x => x === 0 || x === 0xFF)) n -= 2048;
+  if (n === 8192 && b.slice(0, 4096).every((x, i) => x === b[4096 + i])) n = 4096;
+  return b.slice(0, n);
+}
+function installRom(bytes, name, quiet) {
+  const b = trimRom(new Uint8Array(bytes));
+  if (b.length !== 4096 && b.length !== 12288 && b.length !== 2048) {
+    $('romMsg').className = 'msg err'; $('romMsg').textContent = `${name}: ${b.length} bytes. A Level I ROM is 4096 bytes (or two 2048-byte halves loaded one after the other), a Level II ROM 12288.`; return false;
+  }
+  let img = b;
+  if (b.length === 2048) {         // one 2K chip of Level I: the first loaded goes at 0000h, the second at 0800h
+    img = new Uint8Array(4096);
+    if (pendingHalf) { img.set(pendingHalf); img.set(b, 2048); pendingHalf = null; }
+    else { pendingHalf = b; $('romMsg').className = 'msg'; $('romMsg').textContent = `${name}: 2K, the first half of Level I (0000h–07FFh). Load the second chip (0800h–0FFFh) next.`; return false; }
+  }
+  trs.setRom(img); romName = name;
+  try { localStorage.setItem(LS_ROM, btoa(String.fromCharCode(...img)) + '|' + name); } catch (e) {}
+  const crc = romCrc(img);
+  $('romMsg').className = 'msg ok'; $('romMsg').textContent = quiet ? '' : `${name}: ${trs.level}, ${img.length} bytes, CRC ${crc}${KNOWN_ROMS[crc] ? ' (the catalogued ' + KNOWN_ROMS[crc] + ' ROM)' : ''}${bytes.length !== img.length ? ` (trimmed from ${bytes.length} bytes: the rest was blank)` : ''}.`;
+  powerCycle(true);
+  return true;
+}
+let pendingHalf = null;
+function romUi() {
+  $('romInfo').textContent = !romName ? 'no ROM loaded' : romName + ' · ' + trs.level;
+  $('btnRomClear').hidden = trs.level === 'none' || !romName;
+}
+async function romFile(f) {
+  if (!f) return;
+  let bytes = new Uint8Array(await f.arrayBuffer()), name = f.name;
+  if (/\.zip$/i.test(name) && typeof unzipFirst === 'function') { const z = await unzipFirst(bytes); if (z) { bytes = z.bytes; name = z.name; } }
+  installRom(bytes, name); romUi(); render();
+}
+function powerCycle(quiet) {
+  if (running) stopRun();
+  trs.powerOn(); trs.cpu = cpu; resetCPU(); typeQ.length = 0; frameNo = 0;
+  if (!quiet) setStatus('Power off and on: RAM holds random bytes, the CPU starts at 0000h');
+  disDirty = true; render();
+}
+// screen
+const scr = { ctx: null, img: null };
+let frameNo = 0, lastFrameT = 0;
+function drawScreen() {
+  if (!scr.ctx) { const c = $('trsScreen'); scr.ctx = c.getContext('2d'); scr.img = scr.ctx.createImageData(384, 192); }
+  const dark = !document.documentElement.classList.contains('light');
+  trs.render(scr.img.data, [214, 232, 255], [6, 8, 12]);
+  scr.ctx.putImageData(scr.img, 0, 0);
+  const c = $('trsScreen'); c.style.imageRendering = c.clientWidth < 384 ? 'auto' : 'pixelated';
+  $('scrMode').textContent = trs.modesel ? '32 × 16 (wide characters)' : '64 × 16';
+  $('cassMotor').textContent = trs.motor ? 'on' : 'off';
+  frameNo = Math.floor(tTotal / TRS.FRAME_T); $('frameNo').textContent = frameNo.toLocaleString('en-AU');
+}
+// keyboard: host keys held down -> matrix keys
+const held = new Map();      // host code -> [trs key, needs shift]
+const btnHeld = new Set();
+function applyKeys() {
+  trs.releaseAll(); let shift = false, unshift = false;
+  for (const [k, s] of held.values()) { trs.setKey(k, true); if (s === true) shift = true; if (s === false && k.length === 1) unshift = true; }
+  for (const k of btnHeld) { trs.setKey(k, true); if (k === 'SHIFT') shift = true; }
+  if (shift) trs.setKey('SHIFT', true);
+  for (const b of document.querySelectorAll('#keyBtns button')) b.classList.toggle('down', btnHeld.has(b.dataset.k));
+}
+const HOST_SPECIAL = { Enter: 'ENTER', Escape: 'BREAK', Home: 'CLEAR', Delete: 'CLEAR', ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', Backspace: 'LEFT', ArrowRight: 'RIGHT', ' ': 'SPACE' };
+function hostKey(e, down) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!down) { if (held.delete(e.code)) applyKeys(); return; }
+  let k = null;
+  if (HOST_SPECIAL[e.key]) k = [HOST_SPECIAL[e.key], null];
+  else if (e.key.length === 1) k = trsKeyFor(e.key);
+  if (!k) return;
+  e.preventDefault();
+  held.set(e.code, k); applyKeys();
+  if (!running && $('trsScreen') === document.activeElement) setStatus('Key held, but the CPU is not running: press Run so the ROM can read it', true);
+}
+// typing a text: hold each key for 4 frames, release for 4, wait longer after ENTER
+const typeQ = []; let typeAt = 0, typeDown = false;
+function typeText(s) {
+  for (const ch of s.replace(/\r\n?/g, '\n')) { const k = trsKeyFor(ch); if (k) typeQ.push(k); }
+  typeAt = tTotal; typeDown = false;
+}
+function typeNext() {
+  if (!typeDown) { const [k, sh] = typeQ[0]; trs.releaseAll(); trs.setKey(k, true); if (sh) trs.setKey('SHIFT', true); typeDown = true; typeAt = tTotal + 4 * TRS.FRAME_T; return; }
+  const [k] = typeQ.shift(); trs.releaseAll(); applyKeys(); typeDown = false;
+  typeAt = tTotal + (k === 'ENTER' ? 30 : 4) * TRS.FRAME_T;
+  if (!typeQ.length) { $('typeMsg').className = 'msg ok'; $('typeMsg').textContent = 'Typed.'; }
+}
+function bindTrs() {
+  $('btnTrsReset').onclick = () => { trs.resetButton(); setStatus('RESET switch: /NMI sent, the ROM restarts at 0066h'); if (!running) startRun(); };
+  $('btnPower').onclick = () => powerCycle(false);
+  $('btnRom').onclick = () => $('romIn').click();
+  $('romIn').onchange = () => { romFile($('romIn').files[0]); $('romIn').value = ''; };
+  $('btnRomClear').onclick = () => { try { localStorage.removeItem(LS_ROM); } catch (e) {} romName = null; trs.setRom(new Uint8Array(0)); $('romMsg').textContent = 'ROM removed from this browser.'; romUi(); powerCycle(true); };
+  $('ramK').onchange = () => { trs.ramK = +$('ramK').value; try { localStorage.setItem(LS_RAM, trs.ramK); } catch (e) {} disDirty = true; powerCycle(false); };
+  const c = $('trsScreen');
+  c.addEventListener('keydown', e => hostKey(e, true));
+  c.addEventListener('keyup', e => hostKey(e, false));
+  c.addEventListener('focus', () => { $('kbFocus').textContent = 'typing goes to the TRS-80'; });
+  c.addEventListener('blur', () => { held.clear(); applyKeys(); $('kbFocus').textContent = 'click the screen to type'; });
+  c.addEventListener('pointerdown', () => { if (!running) startRun(); });
+  const kb = $('keyBtns');
+  for (const k of ['BREAK', 'CLEAR', 'ENTER', 'SHIFT', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'SPACE', '@']) {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = { UP: '↑', DOWN: '↓', LEFT: '←', RIGHT: '→' }[k] || k; b.dataset.k = k; b.title = k + ' key';
+    const up = () => { btnHeld.delete(k); applyKeys(); };
+    b.addEventListener('pointerdown', e => { e.preventDefault(); btnHeld.add(k); applyKeys(); if (!running) startRun(); });
+    b.addEventListener('pointerup', up); b.addEventListener('pointerleave', up);
+    kb.appendChild(b);
+  }
+  $('btnType').onclick = () => {
+    const s = $('typeIn').value; if (!s.trim()) return;
+    typeText(s.endsWith('\n') ? s : s + '\n'); $('typeMsg').className = 'msg'; $('typeMsg').textContent = `Typing ${typeQ.length} keys…`;
+    if (!running) startRun();
+  };
+}
+
 // ---------- init ----------
 buildChip(); buildRegs(); bind();
 let savedHex = null, savedAsm = null, savedMode = null;
-try { savedHex = localStorage.getItem('z80bench.hex'); savedAsm = localStorage.getItem('z80bench.asm'); savedMode = localStorage.getItem('z80bench.mode'); const la = localStorage.getItem('z80bench.loadAddr'); if (la && /^[0-9A-F]{4}$/.test(la)) $('loadAddr').value = la; } catch (e) {}
+try { savedHex = localStorage.getItem('trs80bench.hex'); savedAsm = localStorage.getItem('trs80bench.asm'); savedMode = localStorage.getItem('trs80bench.mode'); const la = localStorage.getItem('trs80bench.loadAddr'); if (la && /^[0-9A-F]{4}$/.test(la)) $('loadAddr').value = la; } catch (e) {}
 $('hexIn').value = savedHex || SAMPLE;
 $('asmIn').value = savedAsm || SAMPLE_ASM;
-portIn.set(0x02, 0x5A);
 setMode(savedMode === 'hex' ? 'hex' : 'asm');
-loadProgram();
-if ($('loadMsg').classList.contains('ok')) $('loadMsg').textContent += ' Press Step instruction to begin.';
+try { const rk = +localStorage.getItem(LS_RAM); if ([4, 16, 48].includes(rk)) { trs.ramK = rk; $('ramK').value = rk; } } catch (e) {}
+let savedRom = null; try { savedRom = localStorage.getItem(LS_ROM); } catch (e) {}
+if (savedRom) {
+  const [b64, name] = savedRom.split('|'); const bin = atob(b64); const b = new Uint8Array(bin.length); for (let i = 0; i < b.length; i++) b[i] = bin.charCodeAt(i);
+  installRom(b, name || 'ROM', true); romUi();
+  $('romMsg').className = 'msg ok'; $('romMsg').textContent = `${romName}: ${trs.level} ROM, kept in this browser. Press Run.`;
+  setStatus(trs.level + ' ROM loaded: press Run, then click the screen and type');
+} else {
+  loadProgram(); romUi();
+  if ($('loadMsg').classList.contains('ok')) $('loadMsg').textContent += ' No ROM is loaded, so this runs as the Model I\'s own program: press Run. Load your ROM in the TRS-80 panel to run BASIC.';
+}
+render();
 })();
 </script>
 </html>

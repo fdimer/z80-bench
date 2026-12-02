@@ -1,5 +1,7 @@
 # Z80 Bench
 
+> **This branch: Radio Shack TRS-80 Model I.** See [the section below](#radio-shack-trs-80-model-i-this-branch).
+
 A Z80 CPU emulator for debugging programs and designing hardware around the chip. It runs in a web browser and shows the state of all 40 pins on every T-state.
 
 **Try it online:** <https://fdimer.github.io/z80-bench/app/>
@@ -7,6 +9,33 @@ A Z80 CPU emulator for debugging programs and designing hardware around the chip
 Open `z80-bench.html` in any web browser, from this folder on your computer (it loads the CPU core and assembler from `src/`). It needs no installation or internet connection; the web fonts fall back to system fonts offline.
 
 To get a single self-contained file instead, run `python build.py`, which writes `z80-bench-standalone.html`.
+
+## Radio Shack TRS-80 Model I (this branch)
+
+`src/trs80.js` emulates the TRS-80 Model I as described in the TRS-80 Micro Computer Technical Reference Handbook
+(26-2103): a Z80 at 10.6445 MHz / 6 = 1.774 MHz with no wait states, the ROM at 0000h (Level I 4K or Level II 12K),
+the keyboard matrix at 3800h, 1K of video RAM at 3C00h and 4K, 16K or 48K of RAM from 4000h. `z80-bench.html` on
+this branch adds:
+
+- **Screen**: 64 × 16 characters (or 32 wide characters, bit 3 of port FFh), 6 × 12 dots per cell, 2 × 3 block
+  graphics when bit 7 is set. Video RAM keeps 7 bits: bit 6 reads back as the NOR of bits 5 and 7, as on the real
+  board, so there is no lowercase. The 5 × 7 character set is drawn for the bench, not copied from the MCM6670.
+- **Keyboard**: click the screen and type; Esc is BREAK, Home is CLEAR, the arrow keys are the arrows. Buttons hold
+  the special keys, and **Type it** types a text into the machine at typing speed.
+- **TRS-80 panel**: load your own ROM (a 4K or 12K image, two 2K Level I chips one after the other, or a dump padded
+  to a larger chip). It is kept in the browser only. RAM 4K, 16K or 48K.
+- **RESET switch** (/NMI: the ROM restarts at 0066h) and **Power off and on**.
+- **Real speed**: runs at 1.774 MHz; the other speeds of the bench still work.
+
+Without a ROM the sample program runs on the bare board from 0000h and shows the keyboard matrix.
+
+The ROMs are Tandy / Microsoft copyright: none is included, and `.gitignore` keeps ROM images out of the repository.
+`tests/trs80-test.js` checks the machine with a small synthetic program.
+
+| File | What it is |
+|---|---|
+| `src/trs80.js` | The TRS-80 Model I machine: memory map, video, keyboard matrix, port FFh |
+| `tests/trs80-test.js` | Checks with a synthetic ROM (no Tandy code) |
 
 ## Features
 
