@@ -26,6 +26,16 @@ this branch adds:
   to a larger chip). It is kept in the browser only. RAM 4K, 16K or 48K.
 - **RESET switch** (/NMI: the ROM restarts at 0066h) and **Power off and on**.
 - **Real speed**: runs at 1.774 MHz; the other speeds of the bench still work.
+- **Video circuit**: the divider chain at the current T-state (beam line and clock, C1 and Z65, Z50, the scan line
+  from Z12, the row from Z32, the video RAM address V9-V0, BLANK*, and VID* when the CPU has the video RAM), the
+  byte in the Z28/Z27 latches, which chip gives each bit, and the dots from the character generator (Z29) or the
+  graphics multiplexer (Z8). Shift-click a character on the screen to look at that cell. **Snow**: when the CPU
+  takes the video RAM during the picture, Z7 clears the latches and about three characters on that scan line go
+  black, as on the real machine.
+- **Memory chips**: the seven 2102 video RAMs (Z48 bit 0 ... Z61 bit 4, Z62 bit 5, Z63 bit 7; bit 6 is Z30) and the
+  eight dynamic RAMs Z13-Z20 (4096s on a 4K board, 4116s on 16K; Z17 is D0, Z16 D1, Z18 D2, Z19 D3, Z15 D4, Z20 D5,
+  Z14 D6, Z13 D7), each as a live bit map, with pin faults (open, held low, held high) that change what the CPU
+  reads and what the screen shows. Board numbers and bit order are from the 1978 Technical Reference Handbook.
 
 Without a ROM the sample program runs on the bare board from 0000h and shows the keyboard matrix.
 
@@ -34,7 +44,8 @@ The ROMs are Tandy / Microsoft copyright: none is included, and `.gitignore` kee
 
 | File | What it is |
 |---|---|
-| `src/trs80.js` | The TRS-80 Model I machine: memory map, video, keyboard matrix, port FFh |
+| `src/trs80.js` | The TRS-80 Model I machine: memory map, video timing and snow, keyboard matrix, port FFh, memory chips |
+| `src/memchips.js` | Memory chips with pins and faults (shared with the ZX80 branch; adds the 2102 and 4096) |
 | `tests/trs80-test.js` | Checks with a synthetic ROM (no Tandy code) |
 
 ## Features
