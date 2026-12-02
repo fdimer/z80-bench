@@ -47,6 +47,7 @@ The ROMs are Tandy / Microsoft copyright: none is included, and `.gitignore` kee
 | `src/trs80.js` | The TRS-80 Model I machine: memory map, video timing and snow, keyboard matrix, port FFh, memory chips |
 | `src/memchips.js` | Memory chips with pins and faults (shared with the ZX80 branch; adds the 2102 and 4096) |
 | `tests/trs80-test.js` | Checks with a synthetic ROM (no Tandy code) |
+| `tools/make_trs80_page.py` | Builds this branch's `z80-bench.html` from main's: `git show main:z80-bench.html > /tmp/main.html && python3 tools/make_trs80_page.py /tmp/main.html` |
 
 ## Features
 

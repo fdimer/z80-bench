@@ -1714,7 +1714,7 @@ $('dbgClear').onclick = () => { trs.clearFaults(); disDirty = true; for (const n
 // Each byte is a row of 8 pixels (bit 7 on the left); each strip is one 256-byte page, top to bottom; a band holds
 // 32 pages (8K). An 8-pixel margin above each band carries the markers. A band is only redrawn when its bytes,
 // the theme or a marker changes, and at most four times a second while running.
-const BMP = { size: 0x10000, read: a => trs.peekQuiet(a), has: a => trsMapped(a), what: 'memory' };
+const BMP = { size: 0x10000, read: a => trs.peekQuiet(a), has: a => a === undefined || trsMapped(a), what: 'memory' };
 const BMP_TOP = 8, BMP_BAND = 0x2000, bmpBands = [];
 let bmpAt = 0, bmpTheme = '', bmpInk = [0, 0, 0], bmpPaper = [255, 255, 255];
 function bmpAddr(e, band) {
@@ -2071,6 +2071,7 @@ function bindTrs() {
 }
 
 // ---------- init ----------
+window.trsBench = { trs, cpu, render: () => { disDirty = true; render(); }, followBeam: () => { probe = null; } };
 buildChip(); buildRegs(); bind();
 let savedHex = null, savedAsm = null, savedMode = null;
 try { savedHex = localStorage.getItem('trs80bench.hex'); savedAsm = localStorage.getItem('trs80bench.asm'); savedMode = localStorage.getItem('trs80bench.mode'); const la = localStorage.getItem('trs80bench.loadAddr'); if (la && /^[0-9A-F]{4}$/.test(la)) $('loadAddr').value = la; } catch (e) {}
