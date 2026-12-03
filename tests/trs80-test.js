@@ -1,8 +1,8 @@
 // TRS-80 Model I checks with a synthetic ROM (no Tandy code): node tests/trs80-test.js
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const ctx = { console }; vm.createContext(ctx);
-for (const f of ['z80core.js', 'z80asm.js', 'memchips.js', 'trs80.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
-vm.runInContext('this.TRS80 = TRS80; this.TRS = TRS; this.assemble = assemble; this.trsKeyFor = trsKeyFor;', ctx);
+for (const f of ['z80core.js', 'z80asm.js', 'memchips.js', 'trs80cass.js', 'trs80.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
+vm.runInContext('this.TRS80 = TRS80; this.TRS = TRS; this.assemble = assemble; this.trsKeyFor = trsKeyFor; this.TRSCassette = TRSCassette; this.CASS = CASS;', ctx);
 let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('FAIL', m); } else console.log('ok  ', m); };
 const src = `
         ORG  0
@@ -78,4 +78,29 @@ ms.snowOn = false; ms.snow = []; ms.runT(29568 * 2); ok(ms.snow.length === 0, 's
 const cd = m.cellDots(0x41); ok(cd[0] === TRSF(0x41, 0) && cd[7] === 0 && cd.length === 12, 'cellDots: character rows from the character generator, then blank lines');
 ok(m.cellDots(0x81)[0] === 0b111000 && m.cellDots(0x81)[4] === 0, 'cellDots: graphics block 0 is the top left third');
 function TRSF(c, r) { return vm.runInContext(`TRS_FONT[${c} * 7 + ${r}] << 1`, ctx); }
+// ---- cassette ----
+const bytes = [...new Array(32).fill(0), 0xA5, 0x42, 0x00, 0x42, 0x03, 0x12, 0x34, 0x56, 0x9C];
+const tp = new ctx.TRSCassette(); let info = tp.loadCas(bytes, 't.cas');
+ok(info.baud > 250 && info.baud < 275, 'a CAS file without a Level II header is written at Level I speed (about 260 baud)');
+const back = tp.toCas(); ok(back.bytes.length === bytes.length && back.bytes.every((v, i) => v === bytes[i]), 'CAS to tape and back: the same bytes');
+const w = ctx.TRSCassette.parseWav(tp.toWav()); tp.setSamples(w.samples, w.rate);
+const back2 = tp.toCas(); ok(back2.bytes.every((v, i) => v === bytes[i]) && back2.bytes.length === bytes.length, 'through a 16-bit WAV file: the same bytes');
+ok(ctx.TRSCassette.casBitTime([0, 0, 0xA5, 0x55]) === ctx.CASS.L2_BIT_S, 'Level II SYSTEM tape (A5h 55h): 500 baud');
+{ // a worn tape: inverted, muffled (2 kHz), quiet, 60 Hz hum stronger than the pulses, some hiss, at 22,050 Hz
+  const src = new ctx.TRSCassette(); src.loadCas(bytes); const R = 22050, n = Math.floor(src.samples.length / 2), o = new Float32Array(n);
+  let y = 0, seed = 7; const a = 1 - Math.exp(-2 * Math.PI * 2000 / R);
+  for (let i = 0; i < n; i++) { y += a * (src.samples[i * 2] - y); seed = seed * 1103515245 + 12345 >>> 0; o[i] = -0.15 * y + 0.2 * Math.sin(2 * Math.PI * 60 * i / R) + 0.01 * (seed / 2 ** 32 - 0.5); }
+  src.setSamples(o, R); const got = src.toCas().bytes; const from = got.indexOf(0xA5);
+  ok(from >= 0 && got.length - from === bytes.length - 32 && bytes.slice(32).every((v, i) => got[from + i] === v), 'a worn tape (inverted, muffled, hum, hiss, 22 kHz): the same bytes after the leader');
+}
+const mt = new ctx.TRS80(rom, { ramK: 16 }); mt.runT(400);
+mt.tape.loadCas(bytes); mt.tape.setMode('play', mt.t);
+mt.runT(20000); ok(mt.cassLatch === 0 && mt.tape.time === 0, 'motor off: the tape does not move');
+mt.output(0xFF, 0x04); mt.runT(1774083 * 0.6);
+ok(mt.tape.time > 0.55 && mt.cassLatch === 1 && (mt.peek(0x4002) & 0x80), 'motor on: pulses set the flip-flop, read on D7 of port FFh');
+mt.runT(3000); mt.output(0xFF, 0x04); ok(mt.cassLatch === 0, 'writing port FFh resets the flip-flop');
+const mr = new ctx.TRS80(rom, { ramK: 16 }); mr.tape.setMode('record', mr.t); mr.output(0xFF, 4);
+for (let k = 0; k < 40; k++) { mr.runT(3000); mr.output(0xFF, 5); mr.runT(222); mr.output(0xFF, 6); mr.runT(222); mr.output(0xFF, 4); }
+mr.runT(3000); mr.output(0xFF, 0); mr.tape.setMode('stop', mr.t);
+ok(Math.abs(mr.tape.pulses().length - 40) <= 1, 'recording: 40 pulses written through port FFh are found again on the tape');
 console.log(fails ? `${fails} FAILED` : 'all passed'); process.exit(fails ? 1 : 0);

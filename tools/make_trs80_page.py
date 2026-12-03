@@ -551,5 +551,102 @@ function bindTrs() {
 
 # for the documentation's screenshot script and for tests: the machine, the CPU and a redraw
 rep("// ---------- init ----------", "// ---------- init ----------\nwindow.trsBench = { trs, cpu, render: () => { disDirty = true; render(); }, followBeam: () => { probe = null; } };")
+
+# ---------- cassette ----------
+rep('<script src="src/trs80.js"></script>', '<script src="src/trs80cass.js"></script>\n<script src="src/trs80.js"></script>')
+rep("""      <section class="panel">
+        <h2>Program""", """      <section class="panel" id="pCass">
+        <h2>Cassette <span class="aside" id="cassInfo">blank tape</span></h2>
+        <div class="row cassbtns">
+          <button type="button" id="cassPlay" data-m="play">▶ Play</button><button type="button" id="cassRec" data-m="record">● Record</button><button type="button" id="cassStop" data-m="stop">■ Stop</button><button type="button" id="cassRew">⏮ Rewind</button>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <button type="button" id="cassLoad" class="primary">Load tape…</button><input type="file" id="cassIn" hidden accept=".wav,.cas">
+          <button type="button" id="cassWav">Save WAV</button><button type="button" id="cassCas">Save CAS</button><button type="button" id="cassBlank">Blank tape</button>
+        </div>
+        <canvas id="cassScope" width="600" height="110" aria-label="The tape signal at the head"></canvas>
+        <div class="scrinfo mono" style="font-size:12.5px"><span>Tape <b id="cassPos">0.0 s</b></span><span>Motor <b id="cassMot">off</b></span><span>Out <b id="cassOutLv">0.46 V</b></span><span>Z24 <b id="cassZ24">0</b></span></div>
+        <div class="msg" id="cassMsg"></div>
+        <p class="hint">Like the recorder: press Play or Record, then type <span class="mono">CLOAD</span> or <span class="mono">CSAVE</span>; the tape moves only while the TRS-80 closes the motor relay (port FFh bit 2). CSAVE writes pulses through port FFh bits 0–1 (0.85 V, then 0 V, back to 0.46 V); on playback the input circuit, Z4, filters, rectifies and level-detects the tape, and each pulse sets flip-flop Z24, read on bit 7. Each bit starts with a clock pulse, and a 1 has a second pulse halfway: about 250 baud from Level I, 500 from Level II. A WAV file plays and records like a real tape: save one to play into a real Model I, or load a recording of one of your tapes. A CAS file holds just the bytes.</p>
+        <p class="hint">The scope shows the last 25 ms at the head: the tape signal, and a mark where the level detector set Z24.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Program""")
+rep(".pinlist select { font-size: 12px; padding: 1px 4px; }", """.pinlist select { font-size: 12px; padding: 1px 4px; }
+.cassbtns button.on { outline: 2px solid var(--sel); font-weight: 600; }
+#cassScope { width: 100%; height: auto; display: block; margin-top: 10px; border-radius: 4px; background: #07090c; }""")
+rep("  $('cassMotor').textContent = trs.motor ? 'on' : 'off';", "  $('cassMotor').textContent = trs.motor ? 'on' : 'off';\n  trs.tapeSync(); renderCass();")
+rep("// ---------- init ----------", r"""// cassette
+const tape = trs.tape;
+function cassMode(m) {
+  tape.setMode(m, tTotal);
+  $('cassMsg').textContent = m === 'record' ? 'Recording: type CSAVE (the tape moves while the motor runs). Press Stop when it is done.' : m === 'play' ? 'Playing: type CLOAD; the tape moves while the motor runs.' : '';
+  renderCass();
+}
+function cassDownload(bytes, name, type) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+let cassSig = '';
+function renderCass() {
+  const len = tape.end, info = (tape.name ? tape.name + ', ' : '') + (len ? len.toFixed(1) + ' s' : 'blank tape');
+  $('cassInfo').textContent = info;
+  $('cassPos').textContent = tape.time.toFixed(1) + ' s';
+  $('cassMot').textContent = trs.motor ? (tape.mode === 'stop' ? 'on (tape stopped: press Play or Record)' : 'on') : 'off';
+  $('cassOutLv').textContent = TRSCassette.volts(trs.cassOut).toFixed(2) + ' V';
+  $('cassZ24').textContent = trs.cassLatch ? '1 (set)' : '0';
+  for (const b of document.querySelectorAll('.cassbtns [data-m]')) b.classList.toggle('on', b.dataset.m === tape.mode);
+  $('cassWav').disabled = $('cassCas').disabled = !len;
+  const sig = tape.time + tape.mode + len + (document.documentElement.classList.contains('light') ? 'l' : 'd');
+  if (sig === cassSig) return; cassSig = sig;
+  const c = $('cassScope'), g = c.getContext('2d'), W = c.width, H = c.height, sc = tape.scope(25), n = sc.samples.length;
+  g.fillStyle = '#07090c'; g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#26303c'; g.lineWidth = 1; g.beginPath();
+  for (let ms = 0; ms <= 25; ms += 5) { const x = Math.round(ms / 25 * (W - 1)) + 0.5; g.moveTo(x, 0); g.lineTo(x, H); }
+  g.moveTo(0, H / 2 + 0.5); g.lineTo(W, H / 2 + 0.5); g.stroke();
+  g.fillStyle = '#e0a030'; for (const h of sc.hits) g.fillRect(Math.round(h / n * W) - 1, 0, 3, 8);
+  g.strokeStyle = tape.mode === 'record' ? '#ff6b6b' : '#d6e8ff'; g.lineWidth = 1.5; g.beginPath();
+  for (let x = 0; x < W; x++) {
+    const a = Math.floor(x / W * n), b = Math.max(a + 1, Math.floor((x + 1) / W * n)); let lo = 1, hi = -1;
+    for (let k = a; k < b && k < n; k++) { lo = Math.min(lo, sc.samples[k]); hi = Math.max(hi, sc.samples[k]); }
+    const y1 = H / 2 - hi * H * 0.42, y2 = H / 2 - lo * H * 0.42;
+    if (x === 0) g.moveTo(x, y1); g.lineTo(x, y1); g.lineTo(x, y2);
+  }
+  g.stroke();
+  g.fillStyle = '#7d8a99'; g.font = '11px IBM Plex Mono, monospace'; g.fillText('−25 ms', 4, H - 5); g.fillText('head', W - 34, H - 5);
+}
+function wireCass() {
+  for (const b of document.querySelectorAll('.cassbtns [data-m]')) b.onclick = () => cassMode(b.dataset.m);
+  $('cassRew').onclick = () => { const m = tape.mode; tape.setMode('stop', tTotal); tape.rewind(); if (m !== 'stop') tape.setMode(m, tTotal); cassSig = ''; renderCass(); };
+  $('cassBlank').onclick = () => { tape.blank(); $('cassMsg').textContent = 'A blank tape is in.'; cassSig = ''; renderCass(); };
+  $('cassLoad').onclick = () => $('cassIn').click();
+  $('cassIn').onchange = async () => {
+    const f = $('cassIn').files[0]; if (!f) return; $('cassIn').value = '';
+    const buf = new Uint8Array(await f.arrayBuffer());
+    try {
+      if (/\.wav$/i.test(f.name) || (buf[0] === 0x52 && buf[1] === 0x49)) {
+        const w = TRSCassette.parseWav(buf); tape.setSamples(w.samples, w.rate, f.name);
+        $('cassMsg').textContent = `${f.name}: ${(w.samples.length / w.rate).toFixed(1)} s at ${w.rate} Hz. Press Play, then type CLOAD.`;
+      } else {
+        const r = tape.loadCas(buf, f.name);
+        $('cassMsg').textContent = `${f.name}: ${buf.length} bytes, written to tape at ${r.baud} baud (${r.seconds.toFixed(1)} s). Press Play, then type CLOAD.`;
+      }
+    } catch (e) { $('cassMsg').textContent = f.name + ': ' + e.message; }
+    cassSig = ''; renderCass();
+  };
+  $('cassWav').onclick = () => { if (tape.mode === 'record') cassMode('stop'); cassDownload(tape.toWav(), (tape.name || 'tape').replace(/\.\w+$/, '') + '.wav', 'audio/wav'); };
+  $('cassCas').onclick = () => {
+    if (tape.mode === 'record') cassMode('stop');
+    const r = tape.toCas();
+    if (!r.bytes.length) { $('cassMsg').textContent = 'No data found on the tape.'; return; }
+    cassDownload(r.bytes, (tape.name || 'tape').replace(/\.\w+$/, '') + '.cas', 'application/octet-stream');
+    $('cassMsg').textContent = `Saved ${r.bytes.length} bytes from ${r.blocks} block${r.blocks === 1 ? '' : 's'} at ${r.baud} baud.`;
+  };
+  renderCass();
+}
+// ---------- init ----------""")
+rep("window.trsBench = { trs, cpu,", "wireCass();\nwindow.trsBench = { trs, cpu, tape,")
+
 pathlib.Path('z80-bench.html').write_text(out, encoding='utf-8')
 print('wrote z80-bench.html', len(out))

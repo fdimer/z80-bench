@@ -101,6 +101,7 @@ class TRS80 {
     this.frameT = 0;
     this.modesel = 0;                       // 1 = 32 characters per line
     this.cassOut = 0; this.motor = 0; this.cassLatch = 0;
+    this.tape = typeof TRSCassette !== 'undefined' ? new TRSCassette() : null;
     this.lastLevel = 0;
     this.snowOn = true; this.snow = []; this.snowPrev = []; this.snowFrame = -1;
     this.clockBase = null;                  // the page can supply the T-state count at the start of the instruction
@@ -119,6 +120,7 @@ class TRS80 {
     for (let i = 0; i < 1024; i++) this.vram[i] = (i * 2654435761) >>> 24 & 0xBF;
     this.cpu.reset(); this.t = 0; this.frameT = 0; this.modesel = 0; this.cassOut = 0; this.motor = 0; this.cassLatch = 0;
     this.snow = []; this.snowPrev = []; this.snowFrame = -1;
+    if (this.tape) this.tape.lastT = null;
   }
   // ---- memory chips ----
   buildChips() {
@@ -193,14 +195,23 @@ class TRS80 {
   peek(a) { return this.read(a & 0xFFFF); }
 
   // ---- I/O: port FFh only (decoded from A0-A7) ----
+  // The tape moves with the T-state count; it is brought up to date whenever the CPU uses the port (and each frame).
+  tapeSync() {
+    const t = (this.clockBase ? this.clockBase() : this.t) + 8;   // IN and OUT use the port about 8 clocks in
+    if (this.tape && this.tape.advance(t, this.motor)) this.cassLatch = 1;   // a pulse sets Z24
+  }
   input(p) {
     if ((p & 0xFF) !== 0xFF) return 0xFF;
+    this.tapeSync();
     return (this.cassLatch ? 0x80 : 0) | (this.modesel ? 0x40 : 0) | 0x3F;
   }
   output(p, v) {
     if ((p & 0xFF) !== 0xFF) return;
+    this.tapeSync();
     this.cassOut = v & 3; this.motor = (v >> 2) & 1; this.modesel = (v >> 3) & 1;
-    this.cassLatch = 0;                                   // writing the port clears the cassette input flip-flop
+    if (this.tape) this.tape.out(this.cassOut, this.motor);
+    // writing the port resets the cassette input flip-flop, unless the level detector is still holding it set
+    this.cassLatch = this.tape && this.tape.active ? 1 : 0;
   }
 
   // ---- keyboard ----
@@ -214,7 +225,7 @@ class TRS80 {
   cycleT(cyc) { let t = 0; for (const c of cyc) t += c.k === 'ID' ? c.n : TRS_CYC_T[c.k] || 0; return t; }
   step() { const cyc = this.cpu.step(); const t = this.cycleT(cyc); this.t += t; this.frameT += t; return t; }
   runT(n) { const end = this.t + n; while (this.t < end) this.step(); }
-  runFrame() { this.runT(TRS.FRAME_T - this.frameT % TRS.FRAME_T || TRS.FRAME_T); this.frameT %= TRS.FRAME_T; }
+  runFrame() { this.runT(TRS.FRAME_T - this.frameT % TRS.FRAME_T || TRS.FRAME_T); this.frameT %= TRS.FRAME_T; this.tapeSync(); }
 
   // ---- screen ----
   // what the video circuit makes of one cell: 12 rows of 6 dots (bit 5 = leftmost)

@@ -36,6 +36,11 @@ this branch adds:
   eight dynamic RAMs Z13-Z20 (4096s on a 4K board, 4116s on 16K; Z17 is D0, Z16 D1, Z18 D2, Z19 D3, Z15 D4, Z20 D5,
   Z14 D6, Z13 D7), each as a live bit map, with pin faults (open, held low, held high) that change what the CPU
   reads and what the screen shows. Board numbers and bit order are from the 1978 Technical Reference Handbook.
+- **Cassette**: Play, Record, Stop and Rewind like the recorder; the tape moves only while the motor relay (port FFh
+  bit 2) is on, timed by the T-states. CSAVE's pulses (D0-D1: 0.85 V, 0 V, back to 0.46 V) are recorded as audio;
+  on playback Z4's input chain (high pass, rectifier, level detector) sets flip-flop Z24, read on D7 and reset by
+  writing the port. Tapes load and save as WAV files (to and from a real recorder) or CAS files (the bytes, from the
+  leader to the checksum). A scope shows the last 25 ms at the head.
 
 Without a ROM the sample program runs on the bare board from 0000h and shows the keyboard matrix.
 
@@ -46,6 +51,7 @@ The ROMs are Tandy / Microsoft copyright: none is included, and `.gitignore` kee
 |---|---|
 | `src/trs80.js` | The TRS-80 Model I machine: memory map, video timing and snow, keyboard matrix, port FFh, memory chips |
 | `src/memchips.js` | Memory chips with pins and faults (shared with the ZX80 branch; adds the 2102 and 4096) |
+| `src/trs80cass.js` | The cassette: the tape, the input circuit's level detector, WAV and CAS files |
 | `tests/trs80-test.js` | Checks with a synthetic ROM (no Tandy code) |
 | `tools/make_trs80_page.py` | Builds this branch's `z80-bench.html` from main's: `git show main:z80-bench.html > /tmp/main.html && python3 tools/make_trs80_page.py /tmp/main.html` |
 
