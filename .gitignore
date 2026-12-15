@@ -3,3 +3,8 @@ z80-bench-standalone.html
 node_modules/
 .DS_Store
 Thumbs.db
+
+# TRS-80 ROM images (Tandy / Microsoft copyright): keep them out of the repository
+*.rom
+*.bin
+_local/

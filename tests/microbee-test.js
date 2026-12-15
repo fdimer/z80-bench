@@ -1,0 +1,150 @@
+// MicroBee checks with a synthetic ROM (no MicroWorld code): node tests/microbee-test.js
+// Optional: BEE_PROM=<dump of the 82S123 at U16> also checks the video decoding against the real chip.
+const fs = require('fs'), vm = require('vm'), path = require('path');
+const ctx = { console }; vm.createContext(ctx);
+for (const f of ['z80core.js', 'z80asm.js', 'memchips.js', 'microbee.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
+vm.runInContext('this.MicroBee = MicroBee; this.BEE = BEE; this.SY6545 = SY6545; this.assemble = assemble; this.beeKeyFor = beeKeyFor;', ctx);
+let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('FAIL', m); } else console.log('ok  ', m); };
+const src = `
+        ORG  8000h
+        ld   sp,4000h
+        ld   hl,crt          ; program the 6545: 64 x 16 cells of 16 lines, 96 x 313 in all
+        ld   b,0
+init:   ld   a,b
+        out  (0Ch),a
+        ld   a,(hl)
+        out  (0Dh),a
+        inc  hl
+        inc  b
+        ld   a,b
+        cp   16
+        jr   nz,init
+        ld   hl,0F000h
+        ld   (hl),'H'
+        inc  hl
+        ld   (hl),'I'
+        inc  hl
+        ld   (hl),80h        ; programmable character 0
+        ld   a,0AAh
+        ld   (0F800h),a      ; its top line
+        ld   a,(0F008h)
+        ld   (0101h),a       ; screen RAM, before the latch
+        ld   a,1
+        out  (0Bh),a         ; character ROM in place of the screen RAM
+        ld   a,(0F008h)
+        ld   (0100h),a
+        ld   a,55h
+        ld   (0F008h),a      ; goes nowhere
+        xor  a
+        out  (0Bh),a
+        ld   a,(0F008h)
+        ld   (0102h),a
+loop:   ld   a,1
+        out  (0Bh),a         ; keep the display scan off the keys while one key is tested
+        ld   a,18
+        out  (0Ch),a
+        ld   a,(0110h)       ; key number * 16, high part
+        out  (0Dh),a
+        ld   a,19
+        out  (0Ch),a
+        ld   a,(0111h)
+        out  (0Dh),a
+        ld   a,16
+        out  (0Ch),a
+        in   a,(0Dh)         ; empty the light pen register
+        ld   a,31
+        out  (0Ch),a
+        out  (0Dh),a         ; ask for an update cycle
+wait:   in   a,(0Ch)
+        bit  7,a
+        jr   z,wait
+        ld   (0103h),a       ; status: bit 6 set if the key is down
+        ld   a,16
+        out  (0Ch),a
+        in   a,(0Dh)
+        ld   (0104h),a
+        ld   a,17
+        out  (0Ch),a
+        in   a,(0Dh)
+        ld   (0105h),a
+        xor  a
+        out  (0Bh),a
+        ld   a,40h
+        out  (02h),a         ; speaker bit
+        in   a,(02h)
+        ld   (0106h),a
+        jr   loop
+crt:    db   95,64,75,55,18,9,16,18,48h,15,6Fh,15,0,0,0,2
+`;
+const asm = ctx.assemble(src);
+if (asm.errors.length) { console.log(asm.errors); process.exit(1); }
+const rom = new Uint8Array(4096).fill(0xFF); for (const ch of asm.chunks) ch.bytes.forEach((v, i) => { rom[ch.addr - 0x8000 + i] = v; });
+const chr = new Uint8Array(2048); for (let i = 0; i < 2048; i++) chr[i] = (i * 7 + 3) & 0xFF;
+const m = new ctx.MicroBee({ basic: rom, chr }, { ramK: 16 });
+
+ok(ctx.BEE.CPU_HZ === 2000000 && ctx.BEE.CCLK_HZ === 1500000, 'clocks: 12 MHz / 6 for the Z80, / 8 for the 6545');
+// power-on jump
+ok(m.boot && m.read(0x0000) === 0 && m.read(0x7FFF) === 0, 'after reset every read below 8000h gives 00h (NOP)');
+{ const was = m.ram[0x100]; m.write(0x0100, was ^ 0xFF); ok(m.ram[0x100] === was, 'writes are blocked until the ROM is reached'); }
+m.powerOn();
+let n = 0; while (m.cpu.pc !== 0x8000 && n < 40000) { m.step(); n++; }
+ok(n === 32768 && m.t === 32768 * 4, 'the Z80 runs 32768 NOPs up to 8000h (131072 clocks, 66 ms)');
+m.step(); ok(!m.boot, 'the first ROM read switches the data buffer on');
+m.poke = (a, v) => { m.ram[a] = v; };
+m.poke(0x110, 0x00); m.poke(0x111, 0x10);           // key 1 = 'A'
+for (let i = 0; i < 4; i++) m.runFrame();
+const k = m.crtc;
+ok(k.hTotal === 96 && k.lines === 313 && k.frame === 30048, '6545: 96 character clocks by 313 lines');
+ok(Math.abs(1500000 / 96 - 15625) < 1 && Math.abs(1500000 / k.frame - 49.92) < 0.01, '15625 Hz lines, 49.92 Hz frames');
+ok(m.cols() === 64 && m.rows() === 16 && m.size().w === 512 && m.size().h === 256, 'screen: 64 x 16 cells of 8 x 16 dots');
+ok(m.textLines()[0].startsWith('HI#'), 'screen RAM at F000h shows HI and a programmable character');
+ok(k.cursor === 2 && k.transparent && k.strobePin, 'cursor at cell 2; R8 = 48h: transparent addressing, strobe on RA4');
+ok(m.ram[0x100] === chr[8] && m.ram[0x102] === m.ram[0x101] && m.vram[8] === m.ram[0x101], 'port 0Bh bit 0: F000h reads the character ROM, and writes do not reach the screen RAM');
+ok(m.pcg[0] === 0xAA && m.glyphRow(0x80, 0) === 0xAA && m.glyphRow('H'.charCodeAt(0), 3) === chr[0x48 * 16 + 3], 'bit 7 of a screen byte picks the programmable characters at F800h');
+ok(m.peek(0x4000) === 0xFF && m.peek(0x3FFF) !== undefined, 'nothing above 16K of RAM on a 16K board');
+// keyboard through the light pen
+ok((m.ram[0x103] & 0x40) === 0, 'no key down: the update strobe leaves the light pen register empty');
+m.setKey('A', true); for (let i = 0; i < 3; i++) m.runFrame();
+ok((m.ram[0x103] & 0xC0) === 0xC0, 'A down and its address strobed: status bits 7 (update ready) and 6 (light pen full)');
+ok(((m.ram[0x104] << 8 | m.ram[0x105]) >> 4 & 63) === 1, 'the latched address names key 1 (A)');
+m.poke(0x110, 0x03); m.poke(0x111, 0xF0); for (let i = 0; i < 3; i++) m.runFrame();     // key 63 = SHIFT
+ok((m.ram[0x103] & 0x40) === 0, 'testing another key while A is down finds nothing');
+m.setKey('SHIFT', true); for (let i = 0; i < 3; i++) m.runFrame();
+ok((m.ram[0x103] & 0x40) === 0x40, 'SHIFT is key 63');
+m.releaseAll(); for (let i = 0; i < 3; i++) m.runFrame();
+ok((m.ram[0x103] & 0x40) === 0, 'released keys read as up');
+ok(JSON.stringify(ctx.beeKeyFor('?')) === '["/",true]' && JSON.stringify(ctx.beeKeyFor('*')) === '[":",true]' && ctx.beeKeyFor('\n')[0] === 'CR', 'host characters map to keys');
+// display scan strobes the light pen too (how a key is first noticed)
+{ const c = new ctx.MicroBee({ basic: rom, chr }); c.runT(140000); for (let i = 0; i < 3; i++) c.runFrame();
+  c.romLatch = 0; c.crtc.lpenFull = false; c.setKey('B', true); c.lastSync = c.cclk(); c.t += 40064; c.crtcSync();
+  ok(c.crtc.lpenFull && c.crtc.lpen === 0x21, 'display scan: B (key 2) strobes at address 020h, and the 6545 latches one further on (AN3 7.6)');
+  c.crtc.lpenFull = false; c.romLatch = 1; c.lastSync = c.cclk(); c.t += 40064; c.crtcSync();
+  ok(!c.crtc.lpenFull, 'with the character ROM latch set the display scan does not reach the keys'); }
+// PIO
+ok(m.speaker === 1 && (m.ram[0x106] & 0x88) === 0x88, 'port 02h: bit 6 drives the speaker; inputs read their pull-ups');
+// ports repeat
+m.output(0x1B, 1); ok(m.romLatch === 1, 'A4 is not decoded: port 1Bh is port 0Bh'); m.output(0x0B, 0);
+m.output(0x2B, 1); ok(m.romLatch === 0, 'ports with A5-A7 set are not the MicroBee\'s');
+// chips
+ok(m.rchips.map(c => c.id).join(' ') === 'U1 U3 U5 U6 U8 U9 U10 U12' && m.rchips[0].part === '6116', '16K: eight 6116s, U1 ... U12');
+m.setRamK(32); m.write(0x7FFE, 0x5A); ok(m.rchips.length === 16 && m.rchips[15].id === 'U24' && m.peek(0x7FFE) === 0x5A, '32K: sixteen, up to U24, and RAM answers to 7FFFh'); m.setRamK(16);
+m.write(0x0900, 0x41); memCheck();
+function memCheck() {
+  ctx.m = m; vm.runInContext("memSetFault(m, 'CU3', 'D0', 0)", ctx);
+  ok(m.read(0x0900) === 0x40 && m.read(0x0100) === m.ram[0x100], 'U3 data pin 0 stuck low: 0800h-0FFFh loses bit 0, the rest of RAM is untouched');
+  vm.runInContext('memClearFaults(m)', ctx);
+  ok(m.read(0x0900) === 0x41, 'fault cleared');
+}
+// render
+const px = new Uint8Array(512 * 256 * 4); m.render(px);
+let lit = 0; for (let d = 0; d < 8; d++) if (px[(0 * 512 + 16 + d) * 4] > 100) lit++;
+ok(lit === 4, 'the programmable character\'s top line AAh draws four dots');
+// PROM
+const want = i => ctx.MicroBee.decode(i & 1, i >> 1 & 1, i >> 2 & 1, i >> 3 & 1, i >> 4 & 1);
+ok(want(1) === 0x55 && want(0) === 0x65 && want(2) === 0x92 && want(5) === 0x95 && want(31) === 0xD1 && want(8) === 0xD5, 'video decoding: screen RAM read and write, programmable character write, character ROM read, idle');
+if (process.env.BEE_PROM) {
+  const prom = fs.readFileSync(process.env.BEE_PROM); let bad = 0;
+  for (let i = 0; i < 32; i++) if ((prom[i] & 0xF7) !== (want(i) & 0xF7)) { bad++; console.log('  entry', i, prom[i].toString(16), want(i).toString(16)); }
+  ok(bad === 0, 'video decoding matches all 32 entries of the 82S123 dump (output 4 is not connected)');
+} else console.log('skip  82S123 comparison (set BEE_PROM to a dump of U16)');
+console.log(fails ? fails + ' FAILED' : 'all passed'); process.exit(fails ? 1 : 0);
