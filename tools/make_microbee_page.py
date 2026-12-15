@@ -536,6 +536,20 @@ rep("inp.value = h2(bus.read(a));", "inp.value = h2(bee.peek(a));")
 rep("if (save && !isNaN(v)) bus.write(a, v & 0xFF);", "if (save && !isNaN(v)) beePoke(a, v & 0xFF);")
 rep("const cpu = new Z80(bus);", "const viewRd = a => bee.peekCpu(a);\nconst cpu = new Z80(bus);")
 
+# ================= cassette and sound =================
+rep('<script src="src/microbee.js"></script>', '<script src="src/microbeetape.js"></script>\n<script src="src/microbee.js"></script>')
+rep("""      <section class="panel">
+        <h2>Program""", """      <section class="panel" id="pTape">
+        <h2>Cassette <span class="aside" id="tapeInfo">empty tape</span></h2>
+        <div class="row"><button id="tapeRec" type="button" title="RECORD and PLAY together: what the MicroBee sends is recorded from here on, over anything already there">● Record</button><button id="tapePlay" type="button">▶ Play</button><button id="tapeStop" type="button">■ Stop</button><button id="tapeRew" type="button">⏮ Rewind</button></div>
+        <div class="row" style="margin-top:6px"><button id="tapeLoad" type="button">Open WAV…</button><button id="tapeSave" type="button">Save WAV</button><button id="tapeNew" type="button">New tape</button><input type="file" id="tapeIn" hidden accept=".wav,audio/wav,audio/x-wav"></div>
+        <div class="msg" id="tapeMsg"></div>
+        <p class="hint">The MicroBee does not start or stop the recorder, so you work the keys as on the real thing. To save: press Record, then type <span class="mono">SAVE "NAME"</span>; press Stop when the prompt returns. To load: Rewind, type <span class="mono">LOAD</span>, then press Play. The tape runs only while the CPU runs, at the speed of the emulated clock, so Full speed winds through it faster. Save WAV gives a sound file a real MicroBee can load from a phone or computer, and Open WAV reads a recording of a real tape.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Program""")
+
 # ================= memory chips and their faults =================
 rep("""#pScreen { grid-column: 1 / 4; }
 @media (min-width: 1181px) { .side { grid-row: 1 / span 2; grid-column: 4; } }
@@ -616,6 +630,72 @@ function renderChips() {
 function bindBee() {
   for (const id of ['vTiles', 'rTiles']) $(id).addEventListener('click', e => { const t = e.target.closest('[data-id]'); if (!t) return; chipSel = t.dataset.id; chipSig = ''; renderChips(); });""")
 rep("  $('ramK').onchange = () => { bee.setRamK(+$('ramK').value);", "  $('ramK').onchange = () => { bee.setRamK(+$('ramK').value); chipSig = '';")
+
+rep("""<span>Speaker <b id="spkInfo">quiet</b></span>""", """<span>Speaker <b id="spkInfo">quiet</b></span><span><label class="inline" for="beeSound" title="The speaker (PIO port B bit 6), played while the machine runs at real speed">Sound <select id="beeSound"><option value="on" selected>On</option><option value="off">Off</option></select></label></span>""")
+rep("  $('spkInfo').textContent = tTotal - spkSeenT < BEE.CPU_HZ / 4 && spkSeenT ? 'sounding' : 'quiet';", "  $('spkInfo').textContent = tTotal - spkSeenT < BEE.CPU_HZ / 4 && spkSeenT ? 'sounding' : 'quiet';\n  bee.audioSync(); tapeRender();")
+rep("""function bindBee() {""", r"""// ---------- cassette ----------
+const tape = bee.tape;
+let tapeSig = '';
+const tapeClock = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function tapeRender() {
+  tape.sync(tTotal);
+  const len = tape.length / BEE.CPU_HZ, pos = tape.pos / BEE.CPU_HZ;
+  const sig = tape.mode + '|' + Math.floor(pos) + '|' + Math.floor(len) + '|' + tape.name + '|' + tape.edges.length;
+  if (sig === tapeSig) return; tapeSig = sig;
+  $('tapeInfo').textContent = (tape.mode === 'record' ? 'recording · ' : tape.mode === 'play' ? 'playing · ' : '') + (tape.edges.length || tape.mode === 'record' ? `${tapeClock(pos)} of ${tapeClock(Math.max(len, pos))}` + (tape.name ? ' · ' + tape.name : '') : 'empty tape');
+  for (const [id, md] of [['tapeRec', 'record'], ['tapePlay', 'play']]) $(id).classList.toggle('primary', tape.mode === md);
+  $('tapeSave').disabled = !tape.edges.length; $('tapePlay').disabled = !tape.edges.length;
+}
+function tapeSay(t, cls) { $('tapeMsg').className = 'msg' + (cls ? ' ' + cls : ''); $('tapeMsg').textContent = t; }
+function bindTape() {
+  $('tapeRec').onclick = () => { tape.record(tTotal); tapeSay(running ? 'Recording. Type SAVE "NAME" on the MicroBee.' : 'Recording will start when the CPU runs.'); tapeRender(); };
+  $('tapePlay').onclick = () => { if (tape.pos >= tape.length) tape.rewind(tTotal); tape.play(tTotal); tapeSay(running ? 'Playing.' : 'The tape will move when the CPU runs.'); tapeRender(); };
+  $('tapeStop').onclick = () => { const was = tape.mode; tape.stop(tTotal); tapeSay(was === 'record' ? `Stopped: ${tapeClock(tape.length / BEE.CPU_HZ)} recorded. Save WAV keeps it; the tape is not kept when the page closes.` : 'Stopped.'); tapeRender(); };
+  $('tapeRew').onclick = () => { tape.rewind(tTotal); tapeSay('Rewound.'); tapeRender(); };
+  $('tapeNew').onclick = () => { tape.clear(); tapeSay('A blank tape.'); tapeRender(); };
+  $('tapeLoad').onclick = () => $('tapeIn').click();
+  $('tapeIn').onchange = async () => {
+    const f = $('tapeIn').files[0]; $('tapeIn').value = ''; if (!f) return;
+    const err = tape.fromWav(new Uint8Array(await f.arrayBuffer()));
+    if (err) { tapeSay(`${f.name}: ${err}.`, 'err'); return; }
+    tape.name = f.name; tapeSay(`${f.name}: ${tapeClock(tape.length / BEE.CPU_HZ)} of tape. Type LOAD on the MicroBee, then press Play.`, 'ok'); tapeRender();
+  };
+  $('tapeSave').onclick = () => {
+    if (tape.mode !== 'stop') tape.stop(tTotal);
+    const a = document.createElement('a'), url = URL.createObjectURL(new Blob([tape.toWav()], { type: 'audio/wav' }));
+    a.href = url; a.download = (tape.name || 'microbee-tape').replace(/\.wav$/i, '') + '.wav'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    tape.dirty = false; tapeSay('Saved as a WAV file (22,050 Hz, 8 bit).', 'ok'); tapeRender();
+  };
+  tapeRender();
+}
+// ---------- sound: the speaker ----------
+// The machine fills a ring buffer with the speaker's level as emulated time passes; a script processor plays it. Only at
+// real speed, and browsers only allow it to start from a click or a key press.
+let beeAudio = null, beeAr = 0, beeLast = 0, beeHp = 0;
+function beeAudioStart() {
+  if ($('beeSound').value === 'off') return;
+  if (beeAudio) { if (beeAudio.state === 'suspended') beeAudio.resume().catch(() => {}); return; }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    beeAudio = new AC(); const node = beeAudio.createScriptProcessor(1024, 0, 1);
+    node.onaudioprocess = e => {
+      const out = e.outputBuffer.getChannelData(0), live = running && runRate === 'real' && $('beeSound').value !== 'off', rate = bee.audioRate;
+      if (bee.aw - beeAr > rate * 0.2 || bee.aw < beeAr) beeAr = Math.max(0, bee.aw - Math.round(rate * 0.06));
+      for (let i = 0; i < out.length; i++) {
+        if (live && beeAr < bee.aw) beeLast = bee.abuf[beeAr++ & 32767]; else if (!live) { beeLast = 0; beeAr = bee.aw; }
+        beeHp += (beeLast - beeHp) * 0.002; out[i] = Math.max(-1, Math.min(1, (beeLast - beeHp) * 0.6));
+      }
+    };
+    node.connect(beeAudio.destination); bee.audioT = tTotal; bee.audioRate = beeAudio.sampleRate; beeAr = bee.aw;
+  } catch (e) { beeAudio = null; }
+}
+
+function bindBee() {
+  bindTape();
+  for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, beeAudioStart, { passive: true });
+  $('beeSound').onchange = () => { try { localStorage.setItem('microbeebench.sound', $('beeSound').value); } catch (e) {} if ($('beeSound').value !== 'off') beeAudioStart(); else if (beeAudio) beeAudio.suspend().catch(() => {}); };
+  try { const v = localStorage.getItem('microbeebench.sound'); if (v === 'off' || v === 'on') $('beeSound').value = v; } catch (e) {}""")
+rep("window.beeBench = { bee, cpu, roms,", "window.beeBench = { bee, cpu, roms, tape,")
 
 pathlib.Path('z80-bench.html').write_text(out, encoding='utf-8')
 print('wrote z80-bench.html', len(out))

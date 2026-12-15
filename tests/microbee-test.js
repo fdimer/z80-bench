@@ -2,8 +2,8 @@
 // Optional: BEE_PROM=<dump of the 82S123 at U16> also checks the video decoding against the real chip.
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const ctx = { console }; vm.createContext(ctx);
-for (const f of ['z80core.js', 'z80asm.js', 'memchips.js', 'microbee.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
-vm.runInContext('this.MicroBee = MicroBee; this.BEE = BEE; this.SY6545 = SY6545; this.assemble = assemble; this.beeKeyFor = beeKeyFor;', ctx);
+for (const f of ['z80core.js', 'z80asm.js', 'memchips.js', 'microbeetape.js', 'microbee.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
+vm.runInContext('this.MicroBee = MicroBee; this.BEE = BEE; this.SY6545 = SY6545; this.assemble = assemble; this.beeKeyFor = beeKeyFor; this.BeeTape = BeeTape;', ctx);
 let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('FAIL', m); } else console.log('ok  ', m); };
 const src = `
         ORG  8000h
@@ -137,6 +137,23 @@ ok(m.ram[0x1000] === before, 'core U5 is a different chip from main U5: its writ
 m.setRamK(32); ok(m.faultList().length === 3, 'faults stay on their chips when the RAM size changes'); m.setRamK(16);
 m.clearFaults('MU5'); ok(m.faultList().length === 2 && m.read(0xF010) === 0x41, 'one chip cleared');
 m.clearFaults(); ok(m.read(0x0900) === 0x41 && !m.faulty, 'all faults cleared');
+// cassette: port B bit 1 out, bit 0 in through an inverting comparator
+{ const tp = m.tape; tp.clear(); m.t = 1000; tp.record(m.t);
+  for (let i = 0; i < 40; i++) { m.t += i < 20 ? 833 : 417; m.portB(i & 1 ? 0 : 2); }
+  m.portB(0); tp.stop(m.t);
+  ok(tp.edges.length === 40 && Math.abs(tp.edges[1] - tp.edges[0] - 833) < 1, 'recording keeps the times at which port B bit 1 changes');
+  tp.rewind(m.t); ok(m.portBPins() === 0xFF, 'tape stopped: the cassette input rests high');
+  tp.play(m.t); const t0 = m.t; m.t = t0 + tp.edges[0] + 10; const a = m.portBPins() & 1; m.t = t0 + tp.edges[1] + 10; const b = m.portBPins() & 1;
+  ok(a === 0 && b === 1, 'playing: bit 0 follows the tape, inverted');
+  const w = tp.toWav(), t2 = new ctx.BeeTape(); const err = t2.fromWav(w);
+  const gaps = []; for (let i = 1; i < t2.edges.length; i++) gaps.push(t2.edges[i] - t2.edges[i - 1]);
+  ok(err === null && Math.abs(t2.edges.length - 40) <= 1 && Math.abs(gaps[5] - 833) < 95 && Math.abs(gaps[30] - 417) < 95, 'a WAV file written from the tape reads back with the same timing, to a sample');
+  ok(new ctx.BeeTape().fromWav(new Uint8Array(100)) === 'not a WAV file', 'other files are refused');
+  m.t = t0 + tp.length + ctx.BeeTape.TAIL + 5000; tp.sync(m.t); ok(tp.mode === 'stop', 'the tape stops a second after its last sound');
+  tp.clear(); }
+// speaker samples
+{ m.audioRate = 44100; m.audioT = m.t; m.aw = 0; m.portB(0x40); m.t += 2000000 / 100; m.portB(0); m.t += 2000000 / 100; m.audioSync();
+  ok(Math.abs(m.aw - 882) <= 1 && m.abuf[100] === 0.5 && m.abuf[700] === -0.5, 'speaker: 20 ms of emulated time gives 882 samples at 44.1 kHz, high then low'); m.audioRate = 0; }
 // render
 const px = new Uint8Array(512 * 256 * 4); m.render(px);
 let lit = 0; for (let d = 0; d < 8; d++) if (px[(0 * 512 + 16 + d) * 4] > 100) lit++;

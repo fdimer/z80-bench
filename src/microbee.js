@@ -132,6 +132,8 @@ class MicroBee {
     this.cpu.log = true;
     this.t = 0;
     this.clockBase = null;
+    this.tape = typeof BeeTape === 'function' ? new BeeTape() : null;
+    this.abuf = new Float32Array(32768); this.aw = 0; this.audioRate = 0; this.audioT = 0; this.audioAcc = 0;
     this.setRoms(roms || {});
     this.buildChips();
     this.powerOn();
@@ -157,14 +159,15 @@ class MicroBee {
     for (let i = 0; i < 0x800; i++) { this.vram[i] = (i * 2654435761) >>> 24; this.pcg[i] = (i * 40503) >>> 8 & 0xFF; }
     this.crtc.reset();
     this.pio = { data: [0, 0], mode: [1, 1], mask: [0xFF, 0xFF], vec: [0, 0], ie: [0, 0], next: ['', ''] };
-    this.t = 0;
+    if (this.tape) this.tape.stop(this.now());
+    this.t = 0; this.speaker = 0; this.cassOut = 0;
     this.reset();
   }
   // RESET* (power-up, the power-fail detector, or the reset key): the CPU restarts, the character ROM latch is
   // cleared and the power-on jump flip-flop (U33B) is armed again
   reset() { this.cpu.reset(); this.boot = true; this.romLatch = 0; this.timeReset(); }
   // the bench restarts its clock at a reset: nothing may be left waiting on the old time
-  timeReset() { if (this.crtc.upDue >= 0) this.crtc.upDue = 0; this.lastSync = undefined; }
+  timeReset() { if (this.crtc.upDue >= 0) this.crtc.upDue = 0; this.lastSync = undefined; if (this.tape) this.tape.rebase(this.now()); this.audioSync(); this.audioT = 0; }
 
   // ---- memory chips ----
   // U5 is a RAM on the core board and the screen RAM on the main board, so chips are looked up by a key:
@@ -283,8 +286,23 @@ class MicroBee {
     if (P.mode[ch] === 3) return (P.data[ch] & ~P.mask[ch]) | (pins & P.mask[ch]);
     return pins;
   }
-  portBPins() { return 0xFE | (this.cassIn ? 1 : 0); }     // CTS (R0) and PB7 (R7) are pulled up; nothing is plugged into the RS-232 socket
-  portB(v) { this.speaker = (v >> 6) & 1; this.cassOut = (v >> 1) & 1; if (this.onPortB) this.onPortB(v, this.now()); }
+  // CTS (R0) and PB7 (R7) are pulled up and nothing is plugged into the RS-232 socket. The cassette input comes
+  // through the CA3140 at U35, wired as an inverting comparator.
+  portBPins() { return 0xFE | (this.tape && this.tape.mode === 'play' ? this.tape.level(this.now()) ^ 1 : 1); }
+  portB(v) {
+    const spk = (v >> 6) & 1, out = (v >> 1) & 1;
+    if (spk !== this.speaker) { this.audioSync(); this.speaker = spk; this.spkT = this.now(); }
+    if (out !== this.cassOut) { this.cassOut = out; if (this.tape) this.tape.edge(this.now()); }
+    if (this.onPortB) this.onPortB(v, this.now());
+  }
+  // ---- sound: the speaker's level, sampled into a ring buffer as emulated time passes (the page plays it) ----
+  audioSync() {
+    if (!this.audioRate) return;
+    const now = this.now(); let n = (now - this.audioT) * this.audioRate / BEE.CPU_HZ + this.audioAcc; this.audioT = now;
+    if (n < 0 || n > this.audioRate) { this.audioAcc = 0; return; }
+    const whole = Math.floor(n); this.audioAcc = n - whole;
+    const lv = this.speaker ? 0.5 : -0.5; for (let i = 0; i < whole; i++) this.abuf[this.aw++ & 32767] = lv;
+  }
 
   // ---- keyboard ----
   // The keyboard decoder (U7) is switched on by DISPLAY ENABLE or by the update strobe on RA4. While the character ROM
