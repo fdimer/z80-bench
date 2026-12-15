@@ -128,13 +128,15 @@ m.output(0x2B, 1); ok(m.romLatch === 0, 'ports with A5-A7 set are not the MicroB
 // chips
 ok(m.rchips.map(c => c.id).join(' ') === 'U1 U3 U5 U6 U8 U9 U10 U12' && m.rchips[0].part === '6116', '16K: eight 6116s, U1 ... U12');
 m.setRamK(32); m.write(0x7FFE, 0x5A); ok(m.rchips.length === 16 && m.rchips[15].id === 'U24' && m.peek(0x7FFE) === 0x5A, '32K: sixteen, up to U24, and RAM answers to 7FFFh'); m.setRamK(16);
-m.write(0x0900, 0x41); memCheck();
-function memCheck() {
-  ctx.m = m; vm.runInContext("memSetFault(m, 'CU3', 'D0', 0)", ctx);
-  ok(m.read(0x0900) === 0x40 && m.read(0x0100) === m.ram[0x100], 'U3 data pin 0 stuck low: 0800h-0FFFh loses bit 0, the rest of RAM is untouched');
-  vm.runInContext('memClearFaults(m)', ctx);
-  ok(m.read(0x0900) === 0x41, 'fault cleared');
-}
+m.write(0x0900, 0x41); m.setFault('CU3', 'D0', 0);
+ok(m.read(0x0900) === 0x40 && m.read(0x0100) === m.ram[0x100], 'core U3 data pin 0 stuck low: 0800h-0FFFh loses bit 0, the rest of RAM is untouched');
+m.write(0xF010, 0x41); m.setFault('MU5', 'A0', 1);
+ok(m.read(0xF010) === m.vram[0x11] && m.faultList().length === 2, 'main U5 address pin 0 stuck high: screen cell 10h shows cell 11h');
+m.setFault('CU5', 'WE', 1); const before = m.ram[0x1000]; m.write(0x1000, before ^ 0xFF);
+ok(m.ram[0x1000] === before, 'core U5 is a different chip from main U5: its write enable stuck high keeps 1000h-17FFh from changing');
+m.setRamK(32); ok(m.faultList().length === 3, 'faults stay on their chips when the RAM size changes'); m.setRamK(16);
+m.clearFaults('MU5'); ok(m.faultList().length === 2 && m.read(0xF010) === 0x41, 'one chip cleared');
+m.clearFaults(); ok(m.read(0x0900) === 0x41 && !m.faulty, 'all faults cleared');
 // render
 const px = new Uint8Array(512 * 256 * 4); m.render(px);
 let lit = 0; for (let d = 0; d < 8; d++) if (px[(0 * 512 + 16 + d) * 4] > 100) lit++;

@@ -536,5 +536,86 @@ rep("inp.value = h2(bus.read(a));", "inp.value = h2(bee.peek(a));")
 rep("if (save && !isNaN(v)) bus.write(a, v & 0xFF);", "if (save && !isNaN(v)) beePoke(a, v & 0xFF);")
 rep("const cpu = new Z80(bus);", "const viewRd = a => bee.peekCpu(a);\nconst cpu = new Z80(bus);")
 
+# ================= memory chips and their faults =================
+rep("""#pScreen { grid-column: 1 / 4; }
+@media (min-width: 1181px) { .side { grid-row: 1 / span 2; grid-column: 4; } }
+@media (max-width: 1180px) { #pScreen { grid-column: 1 / -1; } }""", """#pScreen, #pChips { grid-column: 1 / 4; }
+@media (min-width: 1181px) { .side { grid-row: 1 / span 3; grid-column: 4; } }
+@media (max-width: 1180px) { #pScreen, #pChips { grid-column: 1 / -1; } }
+.chipgrp { margin: 6px 0 12px; }
+.chipgrp h3 { font-size: 13px; margin: 0 0 6px; font-weight: 600; }
+.chiptiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.ctile { border: 1px solid var(--line, #ccd); border-radius: 6px; padding: 6px; background: var(--bg); cursor: pointer; text-align: left; font: inherit; color: inherit; }
+.ctile.sel { outline: 2px solid var(--sel); }
+.ctile.fault { border-color: #c0392b; }
+.ctile canvas { display: block; image-rendering: pixelated; background: #07090c; margin-bottom: 4px; width: 96px; height: 96px; }
+.ctile b { font-size: 12.5px; } .ctile span { font-size: 11.5px; color: var(--muted); margin-left: 4px; }
+.ctile .nf { color: #c0392b; display: block; margin: 0; }
+.pinlist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 18px; font-size: 12.5px; max-width: 560px; margin-top: 8px; }
+.pinlist label { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.pinlist label.flt { color: #c0392b; font-weight: 600; }
+.pinlist select { font-size: 12px; padding: 1px 4px; }""")
+rep("""    </section>
+    <div class="col">""", """    </section>
+    <section class="panel" id="pChips">
+      <h2>Memory chips <span class="aside" id="chipInfo">click a chip for its pins and faults</span></h2>
+      <div class="chipgrp"><h3>Main board: screen RAM and programmable character RAM (6116, 2K × 8)</h3><div class="chiptiles" id="vTiles"></div></div>
+      <div class="chipgrp"><h3 id="rTitle">Core board: eight 6116 static RAMs</h3><div class="chiptiles" id="rTiles"></div></div>
+      <div id="chipSel"></div>
+      <p class="hint">Board numbers from the kit schematic: U5 and U18 on the main board, U1 to U24 on the core board (which has a U5 of its own). Each map shows a chip's 2048 bytes as bits, 16 bytes to a row, bit 7 on the left (white = 1). To simulate a fault, pick a chip, then set a pin: Open lifts it (an input then floats high), Low or High holds it there. An address pin fault makes the chip use the wrong cell; a data pin fault changes that bit on reads and writes; CE or OE held high takes the chip off the bus, and WE held high stops writes. Faults are listed under Debug, and Clear all there removes them too.</p>
+    </section>
+    <div class="col">""")
+rep("  bee.render(scr.img.data, TINTS[tint], [10, 8, 4], frameNo);", "  bee.render(scr.img.data, TINTS[tint], [10, 8, 4], frameNo);\n  renderChips();")
+rep("  for (const [n, v] of Object.entries(pinF)) items.push(['pfault:' + n, 'pin fault', faultText(n, v)]);",
+    "  for (const [n, v] of Object.entries(pinF)) items.push(['pfault:' + n, 'pin fault', faultText(n, v)]);\n  for (const [key, pin, v] of bee.faultList()) { const c = bee.chipById[key]; items.push(['cfault:' + key + ':' + pin, 'chip fault', `${c.id} on the ${c.board} (${c.what}) pin ${pin} ${v === 'z' ? 'open' : v ? 'held high' : 'held low'}`]); }")
+rep("else if (t === 'pfault') setPinFault(v, null);", "else if (t === 'pfault') setPinFault(v, null); else if (t === 'cfault') { const j = v.indexOf(':'); bee.setFault(v.slice(0, j), v.slice(j + 1), null); disDirty = true; chipSig = ''; }")
+rep("$('dbgClear').onclick = () => { for (const n of Object.keys(pinF)) delete pinF[n];", "$('dbgClear').onclick = () => { bee.clearFaults(); disDirty = true; chipSig = ''; for (const n of Object.keys(pinF)) delete pinF[n];")
+rep("""function bindBee() {""", r"""// ---------- memory chips ----------
+let chipSel = 'MU5', chipSig = '', chipT = 0;
+const tileCv = {};
+function chipTiles() {
+  $('rTitle').textContent = bee.ramK >= 32 ? 'Core board: sixteen 6116 static RAMs (2K × 8), 0000h–7FFFh' : 'Core board: eight 6116 static RAMs (2K × 8), 0000h–3FFFh';
+  const sig = bee.chips.map(c => c.key + Object.keys(c.f).length).join() + chipSel;
+  if (sig === chipSig) return; chipSig = sig;
+  if (!bee.chipById[chipSel]) chipSel = 'MU5';
+  const tile = c => { const n = Object.keys(c.f).length; return `<button type="button" class="ctile${c.key === chipSel ? ' sel' : ''}${n ? ' fault' : ''}" data-id="${c.key}" title="${c.id} on the ${c.board}: ${c.part}, ${c.what}, ${c.range}"><canvas width="128" height="128"></canvas><b>${c.id}</b><span>${c.range.slice(0, 4)}h</span>${n ? `<span class="nf">${n} fault${n > 1 ? 's' : ''}</span>` : ''}</button>`; };
+  $('vTiles').innerHTML = [bee.vchip, bee.pchip].map(tile).join('');
+  $('rTiles').innerHTML = bee.rchips.map(tile).join('');
+  for (const c of bee.chips) tileCv[c.key] = document.querySelector(`.ctile[data-id="${c.key}"] canvas`);
+  const nf = bee.faultList().length; $('chipInfo').textContent = nf ? `${nf} chip fault${nf > 1 ? 's' : ''} set` : 'click a chip for its pins and faults';
+  chipDetail();
+}
+function chipBitmaps() {
+  for (const c of bee.chips) {
+    const cv = tileCv[c.key]; if (!cv) continue;
+    const ctx = cv.getContext('2d'), img = ctx.createImageData(128, 128), d = img.data;
+    for (let i = 0; i < 2048; i++) { const v = c.arr[c.base + i]; for (let b = 0; b < 8; b++) { const o = (i * 8 + b) * 4; d[o] = d[o + 1] = d[o + 2] = v & (0x80 >> b) ? 230 : 18; d[o + 3] = 255; } }
+    ctx.putImageData(img, 0, 0);
+  }
+}
+function chipDetail() {
+  const c = bee.chipById[chipSel]; if (!c) { $('chipSel').innerHTML = ''; return; }
+  const pins = MEM_PINOUTS[c.part];
+  const sel = (name, kind) => {
+    if (kind === 'p' || kind === 'g') return `<span class="muted">${kind === 'g' ? 'ground' : 'supply'}</span>`;
+    const v = c.f[name], cur = v === undefined ? '' : v === 'z' ? 'z' : String(v);
+    return `<select data-pin="${name}" aria-label="${c.id} pin ${name}">${[['', 'OK'], ['z', 'Open'], ['0', 'Low'], ['1', 'High']].map(([k, t]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
+  };
+  $('chipSel').innerHTML = `<div class="row" style="align-items:baseline;gap:12px"><b>${c.id}, ${c.board}</b><span>${c.part}, ${c.what} (${c.range})</span><button type="button" id="chipClr" class="small">Clear this chip</button><button type="button" id="chipClrAll" class="small">Clear all chip faults</button></div>
+    <div class="pinlist mono">${pins.map(([n, name, kind]) => `<label class="${c.f[name] !== undefined ? 'flt' : ''}"><span>${String(n).padStart(2)} ${name}</span>${sel(name, kind)}</label>`).join('')}</div>`;
+  $('chipClr').onclick = () => { bee.clearFaults(c.key); disDirty = true; chipSig = ''; render(); };
+  $('chipClrAll').onclick = () => { bee.clearFaults(); disDirty = true; chipSig = ''; render(); };
+  for (const s of $('chipSel').querySelectorAll('select')) s.onchange = () => { const v = s.value; bee.setFault(c.key, s.dataset.pin, v === '' ? null : v === 'z' ? 'z' : +v); disDirty = true; chipSig = ''; render(); };
+}
+function renderChips() {
+  chipTiles();
+  const now = performance.now(); if (running && now - chipT < 200) return; chipT = now;
+  chipBitmaps();
+}
+
+function bindBee() {
+  for (const id of ['vTiles', 'rTiles']) $(id).addEventListener('click', e => { const t = e.target.closest('[data-id]'); if (!t) return; chipSel = t.dataset.id; chipSig = ''; renderChips(); });""")
+rep("  $('ramK').onchange = () => { bee.setRamK(+$('ramK').value);", "  $('ramK').onchange = () => { bee.setRamK(+$('ramK').value); chipSig = '';")
+
 pathlib.Path('z80-bench.html').write_text(out, encoding='utf-8')
 print('wrote z80-bench.html', len(out))

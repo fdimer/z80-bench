@@ -167,18 +167,24 @@ class MicroBee {
   timeReset() { if (this.crtc.upDue >= 0) this.crtc.upDue = 0; this.lastSync = undefined; }
 
   // ---- memory chips ----
+  // U5 is a RAM on the core board and the screen RAM on the main board, so chips are looked up by a key:
+  // C or M for the board, then the board number (CU5, MU5)
   buildChips() {
-    const old = this.chips ? memFaultList(this) : [];
-    const n = this.ramK >= 32 ? 16 : 8;
-    this.rchips = BEE_RAM_CHIPS.slice(0, n).map((id, i) => new MemChip(id, '6116', 'RAM', `${(i * 0x800).toString(16).toUpperCase().padStart(4, '0')}h-${(i * 0x800 + 0x7FF).toString(16).toUpperCase().padStart(4, '0')}h`, this.ram, i * 0x800, 11, { en: 'CE' }));
-    this.vchip = new MemChip('U5', '6116', 'screen RAM', 'F000h-F7FFh', this.vram, 0, 11, { en: 'CE', main: true });
-    this.pchip = new MemChip('U18', '6116', 'programmable character RAM', 'F800h-FFFFh', this.pcg, 0, 11, { en: 'CE', main: true });
+    const old = this.chips ? this.faultList() : [];
+    const n = this.ramK >= 32 ? 16 : 8, h4 = v => v.toString(16).toUpperCase().padStart(4, '0');
+    this.rchips = BEE_RAM_CHIPS.slice(0, n).map((id, i) => new MemChip(id, '6116', 'RAM', `${h4(i * 0x800)}h-${h4(i * 0x800 + 0x7FF)}h`, this.ram, i * 0x800, 11, { en: 'CE', key: 'C' + id, board: 'core board' }));
+    this.vchip = new MemChip('U5', '6116', 'screen RAM', 'F000h-F7FFh', this.vram, 0, 11, { en: 'CE', key: 'MU5', board: 'main board' });
+    this.pchip = new MemChip('U18', '6116', 'programmable character RAM', 'F800h-FFFFh', this.pcg, 0, 11, { en: 'CE', key: 'MU18', board: 'main board' });
     this.chips = [...this.rchips, this.vchip, this.pchip];
-    this.chipById = {}; for (const c of this.chips) this.chipById[(c.main ? 'M' : 'C') + c.id] = c;
+    this.chipById = {}; for (const c of this.chips) this.chipById[c.key] = c;
     this.banks = this.chips.map(c => [c]);
-    for (const [id, pin, v] of old) { const c = this.chips.find(q => q.id === id); if (c) c.setFault(pin, v); }
-    for (const b of this.banks) memBankFlag(b); this.faulty = this.chips.some(c => c.faulty);
+    for (const [key, pin, v] of old) if (this.chipById[key]) this.chipById[key].setFault(pin, v);
+    this.reflag();
   }
+  reflag() { for (const b of this.banks) memBankFlag(b); this.faulty = this.chips.some(c => c.faulty); }
+  setFault(key, pin, v) { this.chipById[key].setFault(pin, v); this.reflag(); }
+  clearFaults(key) { for (const c of this.chips) if (!key || c.key === key) { c.f = {}; c.recalc(); } this.reflag(); }
+  faultList() { const out = []; for (const c of this.chips) for (const k in c.f) out.push([c.key, k, c.f[k]]); return out; }
   setRamK(k) { this.ramK = k; this.buildChips(); }
   ramTop() { return this.ramK >= 32 ? 0x8000 : 0x4000; }
 
