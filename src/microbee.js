@@ -136,14 +136,21 @@ class MicroBee {
     this.buildChips();
     this.powerOn();
   }
-  // roms: { basic: 16K (or the four 4K parts in order), edasm: 8K, net: 4K, chr: 2K }
+  // roms: { basic: 16K (8000h), edasm: 8K (C000h), net: 4K (E000h), chr: 2K }
   setRoms(r) {
-    const put = (at, data) => { const d = new Uint8Array(data); this.rom.set(d.subarray(0, Math.min(d.length, 0x7000 - at)), at); for (let i = at >> 12; i < (at + d.length + 0xFFF) >> 12 && i < 7; i++) this.romIn[i] = true; };
-    if (r.basic) put(0, r.basic);
-    if (r.edasm) put(0x4000, r.edasm);
-    if (r.net) put(0x6000, r.net);
-    if (r.chr) { this.chr.set(new Uint8Array(r.chr).subarray(0, 0x800)); this.chrIn = true; }
+    if (r.basic) this.loadRom(0, r.basic);
+    if (r.edasm) this.loadRom(0x4000, r.edasm);
+    if (r.net) this.loadRom(0x6000, r.net);
+    if (r.chr) this.loadChr(r.chr);
   }
+  // at: offset from 8000h; marks every 4K socket the image covers as fitted
+  loadRom(at, data) {
+    const d = new Uint8Array(data), n = Math.min(d.length, 0x7000 - at);
+    this.rom.set(d.subarray(0, n), at);
+    for (let i = at >> 12; i < (at + n + 0xFFF) >> 12; i++) this.romIn[i] = true;
+  }
+  loadChr(data) { this.chr.fill(0); this.chr.set(new Uint8Array(data).subarray(0, 0x800)); this.chrIn = true; }
+  clearRoms() { this.rom.fill(0xFF); this.romIn.fill(false); this.chr.fill(0); this.chrIn = false; }
   powerOn() {
     // RAM is battery backed on the real machine; a bench with no history starts with the pattern static RAMs wake with
     for (let i = 0; i < this.ram.length; i++) this.ram[i] = (i >> 4) & 1 ? 0xFF : 0x00;
@@ -155,7 +162,9 @@ class MicroBee {
   }
   // RESET* (power-up, the power-fail detector, or the reset key): the CPU restarts, the character ROM latch is
   // cleared and the power-on jump flip-flop (U33B) is armed again
-  reset() { this.cpu.reset(); this.boot = true; this.romLatch = 0; }
+  reset() { this.cpu.reset(); this.boot = true; this.romLatch = 0; this.timeReset(); }
+  // the bench restarts its clock at a reset: nothing may be left waiting on the old time
+  timeReset() { if (this.crtc.upDue >= 0) this.crtc.upDue = 0; this.lastSync = undefined; }
 
   // ---- memory chips ----
   buildChips() {
@@ -220,6 +229,8 @@ class MicroBee {
     if (a < 0xF800) return this.romLatch ? this.chr[a & 0x7FF] : this.vread(a & 0x7FF, true);
     return this.pread(a & 0x7FF, true);
   }
+  // what the Z80 would read, with no side effects: 00h everywhere but the first ROM while the power-on jump is running
+  peekCpu(a) { a &= 0xFFFF; return this.boot && !(a >= 0x8000 && a < 0x9000) ? 0x00 : this.peek(a); }
   vidAccess() { /* the access-blanking streaks are drawn by the page; nothing to record yet */ }
 
   // ---- time ----
