@@ -1,7 +1,7 @@
 // Memory-chip fault model checks (no ROM needed): node tests/fault-test.js
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const ctx = { console }; vm.createContext(ctx);
-for (const f of ['z80core.js', 'm6821.js', 'z80sio.js', 'wd1793.js', 'memchips.js', 'osborne.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
+for (const f of ['z80core.js', 'm6821.js', 'z80sio.js', 'i8253.js', 'wd1793.js', 'memchips.js', 'osborne.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
 vm.runInContext('this.Osborne = Osborne;', ctx);
 let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('FAIL', m); } else console.log('ok  ', m); };
 const m = new ctx.Osborne(new Uint8Array(0x2000).fill(0xA5));
@@ -62,7 +62,7 @@ m.clearFaults(); ok(!m.faulty && m.faultList().length === 0, 'all P1 faults clea
 // lines and the two kinds of fault (a line held, a pin disconnected), and the Z80's pins
 { const z = new ctx.Osborne(new Uint8Array(0x2000).fill(0xA5)); z.pa = 0x00; z.clearFaults();
   const N = z.nets();
-  ok(N.RA3.pins.length === 16 && N.D3.pins.join() === 'UD22,D3,UD18,O3,UD15,D3,P1,D3,U11,DIN,U11,DOUT,U20,DIN,U20,DOUT,UD12,D3,UD8,D3,UD4,D3,UB17,D3' && N.A12.pins.join() === 'UD22,A12,UD18,A12,P1,A12' && N.A3.pins.length === 4 && N.A0.pins.length === 8 && N.RAS0.pins.length === 8 && N.CAS.pins.length === 16, 'lines: the Z80, the two ROM sockets and P1 on each address and data line (and the four I/O chips on the data lines, A0 and A1); a data line goes on to the two RAM chips of its bit; sixteen RAM chips on each RAM address line');
+  ok(N.RA3.pins.length === 16 && N.D3.pins.join() === 'UD22,D3,UD18,O3,UD15,D3,P1,D3,U11,DIN,U11,DOUT,U20,DIN,U20,DOUT,UD12,D3,UD8,D3,UD4,D3,UB17,D3,UD1,D3' && N.A12.pins.join() === 'UD22,A12,UD18,A12,P1,A12' && N.A3.pins.length === 4 && N.A0.pins.length === 9 && N.RAS0.pins.length === 8 && N.CAS.pins.length === 16, 'lines: the Z80, the two ROM sockets and P1 on each address and data line (and the five I/O chips on the data lines, A0 and A1); a data line goes on to the two RAM chips of its bit; sixteen RAM chips on each RAM address line');
   z.write(0x1234, 0x5A); z.pa = 1; z.write(0x1234, 0xA5); z.pa = 0;
   z.setNetFault('D3', 1); ok(z.read(0x1234) === 0x5A && z.read(0x1235) === (z.dram[0][0x1235] | 8), 'data line DATA3 held high: RAM reads have bit 3 set'); z.pa = 0x80; ok((z.read(0x0100) & 8) === 8 && z.chipById.UD18.f.O3 === 1, 'and so do ROM reads'); z.pa = 0; ok(z.p1.f.D3 === 1 && z.chipById.U20.f.DOUT === 1, 'and every pin on it shows it'); z.clearFaults();
   z.setNetFault('RAS1', 1); ok(z.read(0x1234) === 0x5A, 'RAS of row 1 held high: row 0 still works'); z.pa = 1; ok(z.read(0x1234) === 0xFF, 'and row 1 reads FFh'); z.pa = 0; z.clearFaults();

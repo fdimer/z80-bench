@@ -41,7 +41,9 @@ class SIOChannel {
     const old = this[name]; this[name] = level;
     if (old !== this[name] && (this.wr[1] & 1) && !this.extIP) { this.extIP = true; this.extLatch = { cts: this.cts, dcd: this.dcd }; }
   }
-  clock(n) {
+  // n cycles of the transmit clock (/TxC) and r of the receive clock (/RxC; the same clock when left out)
+  clock(n, r) {
+    if (r === undefined) r = n;
     // transmitter
     let t = n;
     while (t > 0) {
@@ -59,7 +61,6 @@ class SIOChannel {
       }
     }
     // the far end sending to RxD, framed to match the receiver's settings
-    let r = n;
     while (r > 0) {
       if (!this.rxFrame) {
         if (!this.lineQ.length || (this.sio.flow[this.id] && this.rtsPin())) break;

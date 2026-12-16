@@ -298,6 +298,23 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 .osbstate .on { color: var(--ok); } .osbstate .off { color: var(--muted); }
 .toprows { display: flex; flex-direction: column; gap: 14px; margin-bottom: 14px; }
 .chiprow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.serrow { display: grid; grid-template-columns: minmax(0, 340px) repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+@media (max-width: 1100px) { .serrow { grid-template-columns: repeat(2, minmax(0, 1fr)); } .serrow figure { grid-column: 1 / -1; max-width: 340px; justify-self: center; } }
+@media (max-width: 640px) { .serrow { grid-template-columns: minmax(0, 1fr); } }
+.serrow figure { margin: 0; min-width: 0; position: relative; }
+.serrow figure.disc svg { opacity: 0.4; }
+.serrow figcaption { text-align: center; font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.35; }
+.serrow figcaption b { color: var(--ink); font-weight: 600; }
+.serrow .conn { justify-content: center; margin-top: 4px; font-size: 12.5px; }
+.ctcinfo { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.5; }
+.serport { min-width: 0; }
+.serport h3 { margin: 0 0 6px; font-size: 14px; }
+.serstat { font-size: 12.5px; color: var(--muted); margin: 6px 0; min-height: 2.6em; line-height: 1.35; }
+.serstat b { color: var(--ink); font-weight: 600; }
+.serstat .warn { color: var(--warn); }
+.serout { height: 190px; overflow: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.serin { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.serin input[type="text"] { flex: 1 1 140px; min-width: 0; }
 .chiprow svg.chip { width: 100%; max-width: none; }
 .z80read { grid-template-columns: auto 1fr auto 1fr auto 1fr; max-width: 900px; margin: 12px auto 0; }
 #pScreen .osbscreen { max-width: 1000px; margin: 0 auto; }
@@ -396,7 +413,28 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
           <dt>Data bus</dt><dd id="brData">–</dd>
         </dl>
         <p class="hint">Clicking CLK pulses one clock; right-click it for its fault menu. Every other ringed pin opens the fault menu: on a line shared with other chips, hold the whole line high or low, or tick "Disconnected from the line" for a fault on this pin alone; a pin with a line of its own can be disconnected (it then floats high) or held high or low. The Z80 (UD22) has no buffers: its address and data pins share their lines with ROM 0 (UD18), the ROM 1 socket (UD15) and the RAM board through P1, and each data line runs on to the two RAM chips of its bit (see the Memory and I/O chips panel). A fault on one of these lines acts on all of them. Faults are listed in the Debug pane and stay until cleared there, in the Memory and I/O chips panel, or by Master reset.</p>
-        <p class="hint">Wiring from the OCC2 schematic (sheets 4, 12 and 14). The PIAs share the data lines, ADR0 and ADR1 (RS0 and RS1), RESET*, 68 ENABLE (their E, high during I/O cycles) and IOW*/R (their R/W) with each other; CS0 and CS1 are tied to +5 V and CS2* comes from the 74LS138 decoder. Both IRQ pins of both PIAs and the SIO's INT are open-drain onto IRQ*, the Z80's INT. On UD12, port A drives the bank lines (PA0 is PRI1 to the RAM board), PB0 is DDEN* to the disk controller, CB1 is VBLANK and CB2 the 50/60 Hz select; UD8's CB1 is the disk controller's INTRQ. The SIO shares the Z80's clock, RD*, IORQ*, M1* and RESET*; its /TxC and /RxC come from the 8253 baud-rate timer, which is not emulated, so they stay idle. Every pin of these three chips opens the same fault menu as the processor's. What the faults do: E at any fault, or CS2* or CE* high, and the chip never answers; a chip select held low makes the chip answer every I/O cycle as well; R/W or RD* at the wrong level turns reads into writes of the floating bus, or writes into reads; RESET* low holds the chip in reset, and cut off (or high) it misses the reset; a port or control pin at a level is what both the chip and its line see; an IRQ pin cut off from IRQ* no longer interrupts. The SIO without its clock does nothing; M1* held low keeps it in reset, and with M1* cut off, or IORQ* high, it misses interrupt acknowledges, so its vector never reaches the Z80. Untick <b>Connected to bus</b> to pull a chip off the CPU bus: its reads return FFh, writes are ignored and its interrupt no longer reaches /INT. Faults and disconnected chips are listed in the Debug pane.</p>
+        <p class="hint">Wiring from the OCC2 schematic (sheets 4, 12 and 14). The PIAs share the data lines, ADR0 and ADR1 (RS0 and RS1), RESET*, 68 ENABLE (their E, high during I/O cycles) and IOW*/R (their R/W) with each other; CS0 and CS1 are tied to +5 V and CS2* comes from the 74LS138 decoder. Both IRQ pins of both PIAs and the SIO's INT are open-drain onto IRQ*, the Z80's INT. On UD12, port A drives the bank lines (PA0 is PRI1 to the RAM board), PB0 is DDEN* to the disk controller, CB1 is VBLANK and CB2 the 50/60 Hz select; UD8's CB1 is the disk controller's INTRQ. The SIO shares the Z80's clock, RD*, IORQ*, M1* and RESET*; its /TxC and /RxC come from the 8253 timer in the Serial ports panel below. Every pin of these three chips opens the same fault menu as the processor's. What the faults do: E at any fault, or CS2* or CE* high, and the chip never answers; a chip select held low makes the chip answer every I/O cycle as well; R/W or RD* at the wrong level turns reads into writes of the floating bus, or writes into reads; RESET* low holds the chip in reset, and cut off (or high) it misses the reset; a port or control pin at a level is what both the chip and its line see; an IRQ pin cut off from IRQ* no longer interrupts. The SIO without its clock does nothing; M1* held low keeps it in reset, and with M1* cut off, or IORQ* high, it misses interrupt acknowledges, so its vector never reaches the Z80. Untick <b>Connected to bus</b> to pull a chip off the CPU bus: its reads return FFh, writes are ignored and its interrupt no longer reaches /INT. Faults and disconnected chips are listed in the Debug pane.</p>
+      </section>
+      <section class="panel" id="pSerial">
+        <h2>Serial ports <span class="aside">the 8253 makes the clocks, the SIO sends and receives</span></h2>
+        <div class="serrow">
+          <figure id="ctcFig"><svg class="chip" id="chipCtc" viewBox="0 0 380 336" role="group" aria-label="8253 timer UD1 pinout"></svg><figcaption><b>UD1 · 8253 timer</b><br>ports 04h–07h · the serial ports' clocks</figcaption><label class="inline conn"><input type="checkbox" data-conn="ctc" checked> Connected to bus</label><div class="ctcinfo mono" id="ctcInfo"></div></figure>
+          <div class="serport">
+            <h3>Modem port <span class="aside">P1 · SIO channel A · ports 0Ch, 0Dh</span></h3>
+            <label class="inline"><input type="checkbox" id="serPlug0"> A device is plugged in</label>
+            <div class="serstat" id="serStat0"></div>
+            <pre class="serout mono" id="serOut0" tabindex="0" aria-label="What the modem port has sent"></pre>
+            <div class="serin"><input type="text" id="serIn0" class="mono" placeholder="text for the device to send" autocomplete="off" spellcheck="false" aria-label="Text for the device on the modem port to send"><button type="button" id="serSend0">Send</button><label class="inline"><input type="checkbox" id="serCr0" checked> then Return</label><button type="button" id="serClr0">Clear</button></div>
+          </div>
+          <div class="serport">
+            <h3>Printer port <span class="aside">P2 · SIO channel B · ports 0Eh, 0Fh</span></h3>
+            <label class="inline"><input type="checkbox" id="serPlug1"> A device is plugged in</label>
+            <div class="serstat" id="serStat1"></div>
+            <pre class="serout mono" id="serOut1" tabindex="0" aria-label="What the printer port has sent"></pre>
+            <div class="serin"><input type="text" id="serIn1" class="mono" placeholder="text for the device to send" autocomplete="off" spellcheck="false" aria-label="Text for the device on the printer port to send"><button type="button" id="serSend1">Send</button><label class="inline"><input type="checkbox" id="serCr1" checked> then Return</label><button type="button" id="serClr1">Clear</button></div>
+          </div>
+        </div>
+        <p class="hint">Wiring from the OCC2 schematic, sheet 12. UC25, a 74S161 dividing by 13, turns the 23.9616 MHz oscillator into 1.8432 MHz for counters 0 and 1 of the 8253; counter 2 runs from the 2MHZ line and its output, SPINDLE CLK, leaves for the disk drives. The gates are tied to +5 V, and the chip has no reset pin: it keeps its settings through a reset. OUT0 (COMM CLK A) is the modem port's clock and OUT1 (COMM CLK B) the printer port's; a count of 96 with the SIO dividing by 16 is 1,200 baud, which is what the ROM sets on both. The modem port's two clocks each pass a 4066 switch: with PB5 (TXC SEL) or PB4 (RXC SEL) of the system PIA high, that clock is the modem's own instead, and as nothing sends one here that half of the port stands still. A device plugged into a port holds its CTS and DCD lines active (and DSR on the modem port); what the port sends appears in the box, and what you type is sent to it at the port's speed. In CP/M, Ctrl-P copies the screen output to the printer port.</p>
       </section>
       <section class="panel" id="pMemChips">
         <h2>Memory and I/O chips <span class="aside" id="mcInfo">live pins · click a pin for its fault menu</span></h2>
@@ -590,6 +628,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 <script src="src/z80asm.js"></script>
 <script src="src/m6821.js"></script>
 <script src="src/z80sio.js"></script>
+<script src="src/i8253.js"></script>
 <script src="src/wd1793.js"></script>
 <script src="src/memchips.js"></script>
 <script src="src/osborne.js"></script>
@@ -674,14 +713,15 @@ const SVGNS = 'http://www.w3.org/2000/svg';
 function svg(tag, attrs, parent) { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
 function buildChip() { drawChip($('chip'), PINS, 'Z80', 'CPU', ACTIVE_LOW, PIN_TITLE, pinClick, pinEls); }
 function drawChip(s, PINLIST, TITLE, SUB, AL, TIPS, onClick, els, NM, TSIZE) {
-  const top = 26, pitch = 24, bx = 128, bw = 124, bh = 20 * pitch + 12;
+  const NP = Math.max(...PINLIST.map(q => q[0])), HP = NP / 2;
+  const top = 26, pitch = 24, bx = 128, bw = 124, bh = HP * pitch + 12, ty = NP === 40 ? 228 : Math.round(bh / 2) - 14;
   svg('rect', { class: 'body-rect', x: bx, y: top - 6, width: bw, height: bh, rx: 5 }, s);
   svg('path', { d: `M ${bx + bw / 2 - 12} ${top - 6} a 12 12 0 0 0 24 0`, fill: 'var(--bg)' }, s);
-  const t1 = svg('text', { class: 'chiptitle', x: bx + bw / 2, y: top + 228, 'text-anchor': 'middle', 'font-size': TSIZE || 26 }, s); t1.textContent = TITLE;
-  const t2 = svg('text', { class: 'chipsub', x: bx + bw / 2, y: top + 248, 'text-anchor': 'middle' }, s); t2.textContent = SUB;
+  const t1 = svg('text', { class: 'chiptitle', x: bx + bw / 2, y: top + ty, 'text-anchor': 'middle', 'font-size': TSIZE || 26 }, s); t1.textContent = TITLE;
+  const t2 = svg('text', { class: 'chipsub', x: bx + bw / 2, y: top + ty + 20, 'text-anchor': 'middle' }, s); t2.textContent = SUB;
   for (const [n, name, kind] of PINLIST) {
-    const left = n <= 20;
-    const idx = left ? n - 1 : 40 - n;
+    const left = n <= HP;
+    const idx = left ? n - 1 : NP - n;
     const y = top + idx * pitch + 6;
     const g = svg('g', { class: 'pin' + (kind === 'i' ? ' input' : ''), 'data-pin': name }, s);
     const sx = left ? bx - 30 : bx + bw + 4;
@@ -1887,7 +1927,7 @@ function renderMachine() {
   const html = `<div class="blk"><div class="hd">Memory banks · port 00h = ${h2(pa)}h</div><div class="kv">${flag(pa & 0x80, 'PA7 ROM, font RAM, XRAM at 0000h–3FFFh')}<br>${flag(pa & 0x40, 'PA6 video RAM at C000h–DFFFh')}<br>PA0 DRAM bank <b>${pa & 1}</b> · F000h–FFFFh always bank 0</div></div>
     <div class="blk"><div class="hd">Video and interrupts</div><div class="kv">Video <b>${osb.vidEna ? 'enabled' : 'blanked (no OUT 1Ch yet)'}</b> · beam line <b>${b.line}</b>${b.line >= OSB.VBL_LINE ? ' <b>VBLANK</b>' : ''} · frame <b>${osb.frames}</b> · RTC <b>${h2(osb.rtc)}h</b><br>/INT <b>${osb.intRequest() ? 'low' : 'high'}</b> · acknowledge vector <b>${s ? h2(osb.sio.vector()) + 'h (SIO)' : 'FEh (pull-ups)'}</b> · I <b>${h2(cpu.i)}h</b> IM <b>${cpu.im}</b><br>Keys down <b>${keys.join(' ') || 'none'}</b> · Alpha Lock <b>${osb.alphaLock ? 'on' : 'off'}</b></div></div>` +
     piaText(osb.pia0, 'System PIA UD12 · ports 00h–03h') + piaText(osb.pia1, 'IEEE-488 PIA UD8 · ports 10h–13h (nothing attached)') +
-    fdcText() + `<div class="blk"><div class="hd">Stubs</div><div class="kv">SIO 0Ch–0Fh registers only · 8253 04h–07h</div></div>`;
+    fdcText() + `<div class="blk"><div class="hd">Serial</div><div class="kv">8253 04h–07h: ${osb.ctc.c.map((c, i) => `counter ${i} ${c.describe()}`).join(' · ')}<br>${[0, 1].map(ch => { const s = osb.serialInfo(ch); return `${ch ? 'Printer port (B)' : 'Modem port (A)'}: ${s.sync ? 'not set up' : (s.baud ? fmtBaud(s.baud) + ' baud' : 'no clock') + `, ${s.txBits}${s.parity === 'none' ? 'N' : s.parity[0].toUpperCase()}${s.stop}`}`; }).join(' · ')}</div></div>`;
   if (html !== osbSig) { osbSig = html; $('osbState').innerHTML = html; }
 }
 function renderOsb() { drawScreen(); renderMachine(); renderChips(); renderDrives(); if (mcReady) renderMemChips(); }
@@ -2014,7 +2054,7 @@ const SIOX_PINS = [
 const SIOX_AL = new Set(['INT','M1','W/RDYA','SYNCA','RxCA','TxCA','DTRA','RTSA','CTSA','DCDA','RESET','DCDB','CTSB','RTSB','DTRB','TxCB','RxCB','W/RDYB','RD','CE','IORQ']);
 const SIOX_TIPS = { CTSA: 'Modem CTS via a 1489 receiver (input, active low)', DCDA: 'Modem DCD (input, active low)', CTSB: 'Printer CTS (input, active low)', DCDB: 'Printer DCD (input, active low)',
   INT: 'Interrupt request, shared with the PIAs on the Z80 /INT', IEI: 'Tied high: the SIO is the only daisy-chain device', CLK: 'CPU Φ, the processor\'s clock', RESET: 'RESET*, shared with the Z80, the PIAs and the disk controller', IEO: 'Not connected', 'W/RDYA': 'Not connected', 'W/RDYB': 'Not connected', SYNCA: 'Not connected',
-  TxCA: 'From the 8253 or the modem clock (not emulated)', RxCA: 'From the 8253 or the modem clock (not emulated)', TxCB: 'From 8253 OUT1 (not emulated)', RxCB: 'From 8253 OUT1 (not emulated)', 'C/D': 'From A0 (high = control)', 'B/A': 'From A1 (high = channel B)', CE: 'SIO SEL from the decoder: ports 0Ch-0Fh' };
+  TxCA: 'Transmit clock: COMM CLK A (8253 OUT0) while TXC SEL (PB5) is low, the modem\'s clock while it is high', RxCA: 'Receive clock: COMM CLK A (8253 OUT0) while RXC SEL (PB4) is low, the modem\'s clock while it is high', TxCB: 'COMM CLK B, from 8253 OUT1', RxCB: 'COMM CLK B, from 8253 OUT1', 'C/D': 'From A0 (high = control)', 'B/A': 'From A1 (high = channel B)', CE: 'SIO SEL from the decoder: ports 0Ch-0Fh' };
 const PIA_SEL = [0, 4];      // 74LS138 output (A4-A2) for UD12 and UD8; the SIO is 3
 const ioSel = (T, s) => T.iorq === 0 && T.m1 !== 0 && T.a !== null && T.a !== 'z' && !(T.a & 0x80) && ((T.a >> 2) & 7) === s;
 const PIA_BUS = /^(D\d|E|CS0|CS1|CS2|R\/W|RS0|RS1|IRQA|IRQB|RESET)$/, SIO_BUS = /^(D\d|CE|RD|IORQ|M1|B\/A|C\/D|INT|IEI|IEO|RESET|CLK)$/;
@@ -2047,7 +2087,7 @@ function sioxPinValue(name) {
     case 'CE': return ioSel(T, 3) ? 0 : 1;
     case 'C/D': return A === null ? 'z' : A & 1; case 'B/A': return A === null ? 'z' : (A >> 1) & 1;
     case 'W/RDYA': case 'W/RDYB': return 1; case 'SYNCA': return 'z';
-    case 'RxCA': case 'TxCA': case 'RxCB': case 'TxCB': return 1;
+    case 'TxCA': case 'RxCA': case 'TxCB': case 'RxCB': { const w = osb.serialWiring(), b = /B$/.test(name), on = w[(name[0] === 'T' ? 'tx' : 'rx') + (b ? 'B' : 'A')]; return on ? (osb.ctc.out(b ? 1 : 0) ? 1 : 0) : 1; }
     case 'TxDA': case 'TxDB': return ch.txd(); case 'RxDA': case 'RxDB': return ch.rxd();
     case 'RTSA': case 'RTSB': return ch.rtsPin(); case 'DTRA': case 'DTRB': return ch.dtrPin();
     case 'CTSA': case 'CTSB': return ch.cts; case 'DCDA': case 'DCDB': return ch.dcd;
@@ -2065,27 +2105,45 @@ function paintChip(list, els, val, chip) {
     el.sv.textContent = v === 'z' ? 'Z' : v === 'p' ? '+' : v === 'g' ? '⏚' : v; el.prev = v;
   }
 }
-const piaEls = [{}, {}], sioxEls = {};
-const CHIP_NAMES = { pia0: 'UD12 system PIA', pia1: 'UD8 IEEE-488 PIA', sio: 'UD4 Z80A SIO/2' };
+const CTC_AL = new Set(['CS', 'RD', 'WR']);
+const CTC_TIPS = { CLK0: '1.8432 MHz from UC25 (23.9616 MHz divided by 13)', CLK1: '1.8432 MHz from UC25 (23.9616 MHz divided by 13)', CLK2: 'The 2MHZ line: the processor\'s clock divided by two', GATE0: 'Tied to +5 V', GATE1: 'Tied to +5 V', GATE2: 'Tied to +5 V',
+  OUT0: 'COMM CLK A: the modem port\'s clock', OUT1: 'COMM CLK B: the printer port\'s clock', OUT2: 'SPINDLE CLK, to the disk drives', CS: 'CTC SEL from the 74LS138: ports 04h-07h', RD: 'DISK RE*, the I/O read strobe', WR: 'DISK WE*, the I/O write strobe', A0: 'From ADR0', A1: 'From ADR1' };
+function ctcPinValue(name) {
+  const T = curT, A = T.a === null || T.a === 'z' ? null : T.a, t = osb.ctc; let m;
+  if (/^D\d$/.test(name)) return osb.conn.ctc ? pinValue(name) : 'z';
+  if ((m = /^CLK(\d)$/.exec(name))) return t.c[+m[1]].t & 1;                 // a running clock: the level alternates
+  if ((m = /^GATE(\d)$/.exec(name))) return 1;
+  if ((m = /^OUT(\d)$/.exec(name))) return t.out(+m[1]) ? 1 : 0;              // (not defined before it is programmed; shown high)
+  switch (name) {
+    case 'VCC': return 'p'; case 'GND': return 'g';
+    case 'CS': return osb.conn.ctc && ioSel(T, 1) ? 0 : 1;
+    case 'RD': return T.iorq === 0 && T.m1 !== 0 && pinValue('RD') === 0 ? 0 : 1;
+    case 'WR': return T.iorq === 0 && T.wr === 0 ? 0 : 1;
+    case 'A0': return A === null ? 'z' : A & 1; case 'A1': return A === null ? 'z' : (A >> 1) & 1;
+  }
+  return 'z';
+}
+const piaEls = [{}, {}], sioxEls = {}, ctcEls = {};
+const CHIP_NAMES = { pia0: 'UD12 system PIA', pia1: 'UD8 IEEE-488 PIA', sio: 'UD4 Z80A SIO/2', ctc: 'UD1 8253 timer' };
 // the PIAs and the SIO are board chips like the memory chips: a click on a pin opens the same fault menu
-const IOCI = { pia0: osb.chips.indexOf(osb.piac[0]), pia1: osb.chips.indexOf(osb.piac[1]), sio: osb.chips.indexOf(osb.sioc) }, MC_FDC = osb.chips.indexOf(osb.fdcc);
+const IOCI = { pia0: osb.chips.indexOf(osb.piac[0]), pia1: osb.chips.indexOf(osb.piac[1]), sio: osb.chips.indexOf(osb.sioc), ctc: osb.chips.indexOf(osb.ctcc) }, MC_FDC = osb.chips.indexOf(osb.fdcc);
 let pinPop = null;
 function closePinPop() { if (pinPop) { pinPop.remove(); pinPop = null; } }
 document.addEventListener('click', e => { if (pinPop && !pinPop.contains(e.target) && !e.target.closest('.pin.input') && !e.target.closest('.pinpop')) closePinPop(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closePinPop(); });
 let lastPinEvent = null;
-for (const id of ['chipPia0', 'chipPia1', 'chipSio']) $(id).addEventListener('click', e => { lastPinEvent = e; }, true);
+for (const id of ['chipPia0', 'chipPia1', 'chipSio', 'chipCtc']) $(id).addEventListener('click', e => { lastPinEvent = e; }, true);
 function ioPinClick(k, name) {
-  const host = $(k === 'pia0' ? 'chipPia0' : k === 'pia1' ? 'chipPia1' : 'chipSio').closest('figure');
+  const host = $({ pia0: 'chipPia0', pia1: 'chipPia1', sio: 'chipSio', ctc: 'chipCtc' }[k]).closest('figure');
   let ev = lastPinEvent; if (!ev || !host.contains(ev.target)) { const g = host.querySelector(`g.pin[data-pin="${CSS.escape(name)}"]`), r = g.getBoundingClientRect(); ev = { clientX: r.left, clientY: r.top }; }
   lastPinEvent = null; mcMenu(name, ev, IOCI[k], host);
 }
-for (const f of document.querySelectorAll('.chiprow input[data-conn]')) f.addEventListener('change', () => { osb.conn[f.dataset.conn] = f.checked; disDirty = true; render(); });
+for (const f of document.querySelectorAll('input[data-conn]')) f.addEventListener('change', () => { osb.conn[f.dataset.conn] = f.checked; disDirty = true; render(); });
 // debug-pane entries for forced pins and disconnected chips
 const mcFaultText = v => v === 'z' ? 'disconnected' : v ? 'stuck high' : 'stuck low';
 function hwDebugItems() {
   const out = [];
-  for (const k of ['pia0', 'pia1', 'sio']) if (!osb.conn[k]) out.push(['disc:' + k, 'off bus', CHIP_NAMES[k] + ' disconnected']);
+  for (const k of ['pia0', 'pia1', 'sio', 'ctc']) if (!osb.conn[k]) out.push(['disc:' + k, 'off bus', CHIP_NAMES[k] + ' disconnected']);
   for (const [id, pin, text] of osb.faultList()) out.push(['mfault:' + id + ':' + pin, id === 'net' ? 'line fault' : id === 'P1' ? 'connector' : 'pin fault', id === 'P1' ? 'RAM board connector ' + text : text]);
   return out;
 }
@@ -2094,12 +2152,13 @@ function hwDebugRemove(t, v) {
   if (t === 'mfault') { const i = v.indexOf(':'); osb.setPinFault(v.slice(0, i), v.slice(i + 1), null); disDirty = true; return true; }
   return false;
 }
-function hwClearAll() { for (const k of ['pia0', 'pia1', 'sio']) osb.conn[k] = true; osb.clearFaults(); disDirty = true; }
+function hwClearAll() { for (const k of ['pia0', 'pia1', 'sio', 'ctc']) osb.conn[k] = true; osb.clearFaults(); disDirty = true; }
 {
-  const tip = T => { const o = {}; for (const [, nm, k] of OSB_PINOUTS['6821'].concat(OSB_PINOUTS.SIO)) if (k === 'i') o[nm] = (T[nm] ? T[nm] + '. ' : nm + '. ') + 'Click for its fault menu.'; return o; };
+  const tip = T => { const o = {}; for (const [, nm, k] of OSB_PINOUTS['6821'].concat(OSB_PINOUTS.SIO, OSB_PINOUTS['8253'])) if (k === 'i') o[nm] = (T[nm] ? T[nm] + '. ' : nm + '. ') + 'Click for its fault menu.'; return o; };
   drawChip($('chipPia0'), OSB_PINOUTS['6821'], '6821', 'PIA UD12', PIA_AL, tip(PIA0_TIPS), nm => ioPinClick('pia0', nm), piaEls[0], PIA_NM);
   drawChip($('chipPia1'), OSB_PINOUTS['6821'], '6821', 'PIA UD8', PIA_AL, tip(PIA1_TIPS), nm => ioPinClick('pia1', nm), piaEls[1], PIA_NM);
   drawChip($('chipSio'), OSB_PINOUTS.SIO, 'SIO/2', 'Z80A UD4', SIOX_AL, tip(SIOX_TIPS), nm => ioPinClick('sio', nm), sioxEls, { 'B/A': ['B/', 'A'], 'C/D': ['C/', 'D'] });
+  drawChip($('chipCtc'), OSB_PINOUTS['8253'], '8253', 'timer UD1', CTC_AL, tip(CTC_TIPS), nm => ioPinClick('ctc', nm), ctcEls);
 }
 // a pin with a fault shows the level it sits at (Z when it is cut off and floating)
 const faulted = (c, val) => nm => nm in c.f ? c.f[nm] : val(nm);
@@ -2107,8 +2166,51 @@ function renderChips() {
   paintChip(PIA_PINS, piaEls[0], faulted(osb.piac[0], nm => piaPinValue(0, nm)), osb.piac[0]);
   paintChip(PIA_PINS, piaEls[1], faulted(osb.piac[1], nm => piaPinValue(1, nm)), osb.piac[1]);
   paintChip(SIOX_PINS, sioxEls, faulted(osb.sioc, sioxPinValue), osb.sioc);
-  for (const f of document.querySelectorAll('.chiprow input[data-conn]')) { const on = osb.conn[f.dataset.conn]; f.checked = on; f.closest('figure').classList.toggle('disc', !on); }
+  paintChip(OSB_PINOUTS['8253'], ctcEls, faulted(osb.ctcc, ctcPinValue), osb.ctcc);
+  for (const f of document.querySelectorAll('input[data-conn]')) { const on = osb.conn[f.dataset.conn]; f.checked = on; f.closest('figure').classList.toggle('disc', !on); }
+  renderSerial();
 }
+
+// ---------- the serial ports ----------
+const serBuf = ['', ''], serCount = [[0, 0], [0, 0]]; let serDirty = [true, true], serSig = ['', ''];
+osb.onSerial = (ch, v) => {
+  serCount[ch][0]++; v &= 0x7F;
+  if (v === 13) return;                                              // a line ends with CR LF: the LF makes the new line
+  serBuf[ch] += v === 10 ? '\n' : v === 9 ? '\t' : v === 12 ? '\n\n' : v >= 32 && v < 127 ? String.fromCharCode(v) : '·';
+  if (serBuf[ch].length > 20000) serBuf[ch] = serBuf[ch].slice(-16000);
+  serDirty[ch] = true;
+};
+const fmtBaud = b => b >= 100 ? (Math.abs(b - Math.round(b)) < 0.05 ? Math.round(b).toLocaleString('en-AU') : b.toFixed(1)) : b.toFixed(2);
+function renderSerial() {
+  const t = osb.ctc, ck = i => i < 2 ? OSB.CK_HZ : OSB.CPU_HZ / 2;
+  const info = [0, 1, 2].map(i => `<div>Counter ${i}: ${t.c[i].mode < 0 ? 'not programmed' : `mode ${t.c[i].mode}${t.c[i].bcd ? ', BCD' : ''}, ` + (t.c[i].n ? `count ${t.c[i].n.toLocaleString('en-AU')}` + (t.period(i) ? ` → ${fmtBaud(ck(i) / t.period(i))} Hz` : '') : 'no count loaded')}</div>`).join('');
+  if ($('ctcInfo').dataset.sig !== info) { $('ctcInfo').innerHTML = info; $('ctcInfo').dataset.sig = info; }
+  for (const ch of [0, 1]) {
+    const s = osb.serialInfo(ch), plug = osb.plugged[ch]; let h;
+    if (!osb.conn.sio) h = '<span class="warn">The SIO is disconnected from the bus.</span>';
+    else if (s.sync) h = 'The SIO has not been set up for this port (asynchronous mode not selected).';
+    else {
+      h = (s.baud ? `<b>${fmtBaud(s.baud)} baud</b>` : '<b>no baud rate</b>') + `, ${s.txBits} data bits, ${s.parity === 'none' ? 'no' : s.parity} parity, ${s.stop} stop bit${s.stop === 1 ? '' : 's'}` + (s.txBits !== s.rxBits ? ` (receiving ${s.rxBits} bits)` : '') +
+        ` · transmitter ${s.txOn ? 'on' : 'off'}, receiver ${s.rxOn ? 'on' : 'off'}` + ` · sent ${serCount[ch][0].toLocaleString('en-AU')}, received from the device ${serCount[ch][1].toLocaleString('en-AU')}`;
+      if (!s.tx) h += `<br><span class="warn">No transmit clock: ${s.whyTx}.</span>`;
+      if (!s.rx && s.whyRx !== s.whyTx) h += `<br><span class="warn">No receive clock: ${s.whyRx}.</span>`; else if (!s.rx && s.tx) h += `<br><span class="warn">No receive clock: ${s.whyRx}.</span>`;
+    }
+    if (serSig[ch] !== h) { $('serStat' + ch).innerHTML = h; serSig[ch] = h; }
+    if ($('serPlug' + ch).checked !== plug) $('serPlug' + ch).checked = plug;
+    $('serSend' + ch).disabled = !plug;
+    if (serDirty[ch]) { const o = $('serOut' + ch); o.textContent = serBuf[ch]; o.scrollTop = o.scrollHeight; serDirty[ch] = false; }
+  }
+}
+for (const ch of [0, 1]) {
+  $('serPlug' + ch).addEventListener('change', e => { osb.plug(ch, e.target.checked); render(); });
+  const send = () => { const el = $('serIn' + ch); if (!osb.plugged[ch]) return; const bytes = [...el.value].map(c => c.charCodeAt(0) & 0xFF); if ($('serCr' + ch).checked) bytes.push(13); if (!bytes.length) return; osb.serialSend(ch, bytes); serCount[ch][1] += bytes.length; el.value = ''; render(); };
+  $('serSend' + ch).addEventListener('click', send);
+  $('serIn' + ch).addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); send(); } });
+  $('serIn' + ch).addEventListener('keyup', e => e.stopPropagation());
+  $('serClr' + ch).addEventListener('click', () => { serBuf[ch] = ''; serCount[ch] = [0, 0]; serDirty[ch] = true; render(); });
+}
+
+window.osbBench = { osb };      // for the test and screenshot scripts
 
 // ---------- the processor's pins take faults too ----------
 const CPU_FAULT_PINS = ['A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'A10', 'A11', 'A12', 'A13', 'A14', 'A15', 'D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'MREQ', 'IORQ', 'RD', 'WR', 'M1', 'HALT', 'INT', 'NMI', 'WAIT', 'BUSREQ', 'RESET'], MCCPU = osb.chips.indexOf(osb.chipById['UD22']);
