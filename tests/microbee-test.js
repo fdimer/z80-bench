@@ -137,6 +137,40 @@ ok(m.ram[0x1000] === before, 'core U5 is a different chip from main U5: its writ
 m.setRamK(32); ok(m.faultList().length === 3, 'faults stay on their chips when the RAM size changes'); m.setRamK(16);
 m.clearFaults('MU5'); ok(m.faultList().length === 2 && m.read(0xF010) === 0x41, 'one chip cleared');
 m.clearFaults(); ok(m.read(0x0900) === 0x41 && !m.faulty, 'all faults cleared');
+// ---- the other chips: EPROMs, character ROM, 6545, PIO and the two keyboard chips ----
+{ const key = n => { m.ram[0x110] = n >> 4; m.ram[0x111] = (n << 4) & 0xFF; m.runT(40000); return m.ram[0x103] & 0x40; };
+  ok(m.echips.map(c => c.id).join(' ') === 'U25 U27 U28 U30 U31 U33 U34' && m.cchip.part === '2516' && m.chipById.MU9.part === '6545' && m.chipById.MU1.part === 'Z80 PIO', 'seven 2732 sockets on the core board; U13, the 6545 (U9), the PIO (U1), U4 and U7 on the main board');
+  const r0 = m.read(0x8003);
+  m.setFault('CU25', 'D0', 0); ok(m.read(0x8003) === (r0 & 0xFE) && m.read(0x8003 + 0) === m.peek(0x8003), 'core U25 output 0 stuck low: 8000h-8FFFh loses bit 0');
+  m.setFault('CU25', 'D0', null); m.setFault('CU25', 'CE', 1); ok(m.read(0x8003) === 0xFF, 'U25 chip enable stuck high: the first ROM reads as FFh'); m.clearFaults('CU25');
+  m.setFault('MU13', 'A0', 1); ok(m.glyphRow(0x48, 2) === chr[0x48 * 16 + 3] && m.glyphRow(0x48, 3) === chr[0x48 * 16 + 3], 'U13 address pin 0 stuck high: every character shows its odd lines twice'); m.clearFaults('MU13');
+  // keyboard: A is key 1 (column 0, row 1)
+  m.releaseAll(); m.setKey('A', true); ok(key(1), 'A is seen with no faults');
+  m.setFault('MU4', 'W', 1); ok(!key(1), 'U4 output to LPEN stuck: no key is ever seen'); m.clearFaults('MU4');
+  m.setFault('MU7', 'Y0', 1); ok(!key(1) , 'U7 column 1 output stuck high: the keys of that column are dead'); m.clearFaults('MU7');
+  m.setFault('MU7', 'Y0', 0); ok(key(1) && key(9) && !key(2), 'U7 column 1 output stuck low: A shows up in every column (as I, Q, Y ...), on its own row only'); m.clearFaults('MU7');
+  m.setFault('MU4', 'I1', 0); m.releaseAll(); ok(key(1) && key(17) && !key(0), 'U4 row 2 input stuck low: every key of that row reads as down with nothing pressed'); m.clearFaults('MU4');
+  m.setKey('A', true); m.setFault('MU4', 'S0', 0); ok(!key(1) && !key(0), 'U4 select 0 stuck low: only even rows can be read, so A (row 2 of 8) is not found'); m.clearFaults('MU4');
+  m.setFault('MU7', '2G', 1); ok(!key(1), 'U7 strobe of the lower half held off: columns 1-4 are dead'); m.setKey('A', false); m.setKey('7', true); ok(key(39), 'and columns 5-8 still work (7 is key 39)'); m.clearFaults('MU7'); m.releaseAll();
+  // 6545
+  m.setKey('A', true);
+  m.setFault('MU9', 'MA4', 0); ok(!key(1) && m.cellAt(0x10) === m.vram[0] , '6545 MA4 stuck low: odd rows of keys cannot be addressed, and screen cell 10h shows cell 00h'); m.clearFaults('MU9');
+  m.setFault('MU9', 'RA4', 0); ok(!key(1), '6545 RA4 stuck low: the update strobe never reaches the keyboard'); m.clearFaults('MU9');
+  m.setFault('MU9', 'LPEN', 0); ok(!key(1), '6545 LPEN stuck: no key is latched'); m.clearFaults('MU9');
+  m.setFault('MU9', 'CS', 1); ok(m.input(0x0C) === 0xFF, '6545 chip select stuck high: its ports read FFh'); m.clearFaults('MU9');
+  m.setFault('MU9', 'D7', 0); ok((m.input(0x0C) & 0x80) === 0, '6545 D7 stuck low: the update-ready bit never shows'); m.clearFaults('MU9');
+  m.setFault('MU9', 'RA0', 0); ok(m.glyphRow(0x48, 3) === chr[0x48 * 16 + 2], '6545 RA0 stuck low: each character line pair shows the even one'); m.clearFaults('MU9');
+  { const px = new Uint8Array(512 * 256 * 4), lit = () => { let n = 0; for (let i = 0; i < px.length; i += 4) if (px[i] > 100) n++; return n; };
+    m.render(px); const normal = lit(); m.setFault('MU9', 'DE', 0); m.render(px); ok(normal > 0 && lit() === 0, '6545 DISPLAY ENABLE stuck low: a blank screen'); m.clearFaults('MU9');
+    m.setFault('MU9', 'CLK', 'z'); m.render(px); ok(lit() === 0 && !key(1), '6545 with no clock: no picture and no keys'); m.clearFaults('MU9'); }
+  ok(key(1), 'with the faults cleared A is seen again'); m.releaseAll();
+  // PIO
+  m.portB(0x40); m.setFault('MU1', 'PB6', 0); ok(m.speaker === 0, 'PIO PB6 stuck low: the speaker line stays low');
+  m.clearFaults('MU1'); ok(m.speaker === 1, 'and follows the port again when cleared'); m.portB(0);
+  m.setFault('MU1', 'PB0', 0); ok((m.portBPins() & 1) === 1 && (m.pioRead(2) & 1) === 0, 'PIO PB0 stuck low: the cassette input reads 0 whatever the tape does'); m.clearFaults('MU1');
+  m.setFault('MU1', 'CE', 1); ok(m.input(0x02) === 0xFF, 'PIO chip enable stuck high: its ports read FFh'); m.clearFaults();
+  m.setFault('MU9', 'MA4', 0); m.setRamK(32); ok(m.faultList().length === 1 && m.fx.ma, 'a 6545 fault stays when the RAM size changes'); m.setRamK(16); m.clearFaults(); ok(!m.faulty && !m.fx.kb, 'all cleared');
+}
 // cassette: port B bit 1 out, bit 0 in through an inverting comparator
 { const tp = m.tape; tp.clear(); m.t = 1000; tp.record(m.t);
   for (let i = 0; i < 40; i++) { m.t += i < 20 ? 833 : 417; m.portB(i & 1 ? 0 : 2); }

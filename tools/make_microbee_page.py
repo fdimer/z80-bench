@@ -562,6 +562,10 @@ rep("""#pScreen { grid-column: 1 / 4; }
 .ctile { border: 1px solid var(--line, #ccd); border-radius: 6px; padding: 6px; background: var(--bg); cursor: pointer; text-align: left; font: inherit; color: inherit; }
 .ctile.sel { outline: 2px solid var(--sel); }
 .ctile.fault { border-color: #c0392b; }
+.ctile.logic { min-width: 74px; justify-content: center; }
+.ctile.logic i { font-style: normal; font-size: 11px; opacity: .75; margin-right: 5px; }
+.ctile.logic b { margin-right: 5px; }
+.ctile.empty { opacity: .5; }
 .ctile canvas { display: block; image-rendering: pixelated; background: #07090c; margin-bottom: 4px; width: 96px; height: 96px; }
 .ctile b { font-size: 12.5px; } .ctile span { font-size: 11.5px; color: var(--muted); margin-left: 4px; }
 .ctile .nf { color: #c0392b; display: block; margin: 0; }
@@ -572,9 +576,11 @@ rep("""#pScreen { grid-column: 1 / 4; }
 rep("""    </section>
     <div class="col">""", """    </section>
     <section class="panel" id="pChips">
-      <h2>Memory chips <span class="aside" id="chipInfo">click a chip for its pins and faults</span></h2>
+      <h2>Chips <span class="aside" id="chipInfo">click a chip for its pins and faults</span></h2>
       <div class="chipgrp"><h3>Main board: screen RAM and programmable character RAM (6116, 2K × 8)</h3><div class="chiptiles" id="vTiles"></div></div>
+      <div class="chipgrp"><h3>Main board: character ROM, 6545, PIO and the two keyboard chips</h3><div class="chiptiles" id="lTiles"></div></div>
       <div class="chipgrp"><h3 id="rTitle">Core board: eight 6116 static RAMs</h3><div class="chiptiles" id="rTiles"></div></div>
+      <div class="chipgrp"><h3>Core board: seven 2732 EPROM sockets, 8000h–EFFFh</h3><div class="chiptiles" id="eTiles"></div></div>
       <div id="chipSel"></div>
       <p class="hint">Board numbers from the kit schematic: U5 and U18 on the main board, U1 to U24 on the core board (which has a U5 of its own). Each map shows a chip's 2048 bytes as bits, 16 bytes to a row, bit 7 on the left (white = 1). To simulate a fault, pick a chip, then set a pin: Open lifts it (an input then floats high), Low or High holds it there. An address pin fault makes the chip use the wrong cell; a data pin fault changes that bit on reads and writes; CE or OE held high takes the chip off the bus, and WE held high stops writes. Faults are listed under Debug, and Clear all there removes them too.</p>
     </section>
@@ -587,21 +593,32 @@ rep("$('dbgClear').onclick = () => { for (const n of Object.keys(pinF)) delete p
 rep("""function bindBee() {""", r"""// ---------- memory chips ----------
 let chipSel = 'MU5', chipSig = '', chipT = 0;
 const tileCv = {};
+const CHIP_NOTES = {
+  '6545': 'What a fault here does: CS high, E not moving or RESET low take the chip off the bus (its ports read FFh); no CLK, or RESET low, and nothing is scanned: no picture and no keys. A data pin changes what is read and written. MA0–MA13 are the address to the screen RAM and, on MA4–MA9, to the keyboard. RA0–RA3 pick the line of each character; RA4 carries the update strobe that scans a key. LPEN stuck gives no keys. DISPLAY ENABLE low, or HSYNC or VSYNC stuck, is shown as a blank screen. CURSOR low hides the cursor; high shows it in every cell. Open means the pin is cut off and floats high.',
+  'Z80 PIO': 'What a fault here does: CE or IORQ high, or M1 low, take the chip off the bus. C/D and B/A pick the register. PB0 is the cassette input, PB1 the cassette output, PB6 the speaker; a level held on a port B pin is what the machine and the outside see. Port A, the handshake lines and the interrupt lines show on the pins only: the machine does not use them.',
+  '74LS151': 'I0–I7 are the eight key rows, S0–S2 (MA4–MA6) pick one, and W sends it, inverted, to the 6545\'s light pen input. A row input held low reads as a key down in every column.',
+  '74LS156': 'SA, SB (MA7, MA8) and the two C inputs (MA9) pick one of eight columns, Y0–Y7, and pull it low. 1G and 2G are the strobes of the upper and lower four columns. A column output stuck high never scans its keys; stuck low, its keys are seen whichever column is addressed.',
+  '2732': 'An empty socket has nothing to fault. The chips\' contents are not drawn here.',
+  '2516': 'The character ROM is read by the video circuit all the time and by the Z80 when the latch at port 0Bh is set.'
+};
 function chipTiles() {
   $('rTitle').textContent = bee.ramK >= 32 ? 'Core board: sixteen 6116 static RAMs (2K × 8), 0000h–7FFFh' : 'Core board: eight 6116 static RAMs (2K × 8), 0000h–3FFFh';
-  const sig = bee.chips.map(c => c.key + Object.keys(c.f).length).join() + chipSel;
+  const sig = bee.chips.map(c => c.key + Object.keys(c.f).length).join() + chipSel + bee.romIn.join('') + bee.chrIn + progRom;
   if (sig === chipSig) return; chipSig = sig;
   if (!bee.chipById[chipSel]) chipSel = 'MU5';
-  const tile = c => { const n = Object.keys(c.f).length; return `<button type="button" class="ctile${c.key === chipSel ? ' sel' : ''}${n ? ' fault' : ''}" data-id="${c.key}" title="${c.id} on the ${c.board}: ${c.part}, ${c.what}, ${c.range}"><canvas width="128" height="128"></canvas><b>${c.id}</b><span>${c.range.slice(0, 4)}h</span>${n ? `<span class="nf">${n} fault${n > 1 ? 's' : ''}</span>` : ''}</button>`; };
+  // RAM chips show their bits; ROMs and logic chips show their name only (a ROM's bits are its contents)
+  const tile = c => { const n = Object.keys(c.f).length, ram = c.arr && !c.rom, empty = c.rom && (c.socket === undefined ? !bee.chrIn : !bee.romIn[c.socket] && !progRom); return `<button type="button" class="ctile${ram ? '' : ' logic'}${c.key === chipSel ? ' sel' : ''}${n ? ' fault' : ''}${empty ? ' empty' : ''}" data-id="${c.key}" title="${c.id} on the ${c.board}: ${c.part}, ${c.what}, ${c.range}">${ram ? '<canvas width="128" height="128"></canvas>' : `<i>${c.part}</i>`}<b>${c.id}</b><span>${ram ? c.range.slice(0, 4) + 'h' : empty ? 'empty' : c.rom && c.socket !== undefined ? c.range.slice(0, 4) + 'h' : c.what.split(' ').slice(-2).join(' ')}</span>${n ? `<span class="nf">${n} fault${n > 1 ? 's' : ''}</span>` : ''}</button>`; };
   $('vTiles').innerHTML = [bee.vchip, bee.pchip].map(tile).join('');
+  $('lTiles').innerHTML = [bee.cchip, ...bee.lchips].map(tile).join('');
   $('rTiles').innerHTML = bee.rchips.map(tile).join('');
+  $('eTiles').innerHTML = bee.echips.map(tile).join('');
   for (const c of bee.chips) tileCv[c.key] = document.querySelector(`.ctile[data-id="${c.key}"] canvas`);
   const nf = bee.faultList().length; $('chipInfo').textContent = nf ? `${nf} chip fault${nf > 1 ? 's' : ''} set` : 'click a chip for its pins and faults';
   chipDetail();
 }
 function chipBitmaps() {
   for (const c of bee.chips) {
-    const cv = tileCv[c.key]; if (!cv) continue;
+    const cv = tileCv[c.key]; if (!cv || !c.arr || c.rom) continue;
     const ctx = cv.getContext('2d'), img = ctx.createImageData(128, 128), d = img.data;
     for (let i = 0; i < 2048; i++) { const v = c.arr[c.base + i]; for (let b = 0; b < 8; b++) { const o = (i * 8 + b) * 4; d[o] = d[o + 1] = d[o + 2] = v & (0x80 >> b) ? 230 : 18; d[o + 3] = 255; } }
     ctx.putImageData(img, 0, 0);
@@ -611,12 +628,12 @@ function chipDetail() {
   const c = bee.chipById[chipSel]; if (!c) { $('chipSel').innerHTML = ''; return; }
   const pins = MEM_PINOUTS[c.part];
   const sel = (name, kind) => {
-    if (kind === 'p' || kind === 'g') return `<span class="muted">${kind === 'g' ? 'ground' : 'supply'}</span>`;
+    if (kind === 'p' || kind === 'g' || kind === 'c') return `<span class="muted">${kind === 'g' ? 'ground' : kind === 'c' ? 'not used' : 'supply'}</span>`;
     const v = c.f[name], cur = v === undefined ? '' : v === 'z' ? 'z' : String(v);
     return `<select data-pin="${name}" aria-label="${c.id} pin ${name}">${[['', 'OK'], ['z', 'Open'], ['0', 'Low'], ['1', 'High']].map(([k, t]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   };
   $('chipSel').innerHTML = `<div class="row" style="align-items:baseline;gap:12px"><b>${c.id}, ${c.board}</b><span>${c.part}, ${c.what} (${c.range})</span><button type="button" id="chipClr" class="small">Clear this chip</button><button type="button" id="chipClrAll" class="small">Clear all chip faults</button></div>
-    <div class="pinlist mono">${pins.map(([n, name, kind]) => `<label class="${c.f[name] !== undefined ? 'flt' : ''}"><span>${String(n).padStart(2)} ${name}</span>${sel(name, kind)}</label>`).join('')}</div>`;
+    <div class="pinlist mono">${pins.map(([n, name, kind]) => `<label class="${c.f[name] !== undefined ? 'flt' : ''}"><span>${String(n).padStart(2)} ${name}</span>${sel(name, kind)}</label>`).join('')}</div>${CHIP_NOTES[c.part] ? `<p class="hint">${CHIP_NOTES[c.part]}</p>` : ''}`;
   $('chipClr').onclick = () => { bee.clearFaults(c.key); disDirty = true; chipSig = ''; render(); };
   $('chipClrAll').onclick = () => { bee.clearFaults(); disDirty = true; chipSig = ''; render(); };
   for (const s of $('chipSel').querySelectorAll('select')) s.onchange = () => { const v = s.value; bee.setFault(c.key, s.dataset.pin, v === '' ? null : v === 'z' ? 'z' : +v); disDirty = true; chipSig = ''; render(); };
@@ -628,7 +645,7 @@ function renderChips() {
 }
 
 function bindBee() {
-  for (const id of ['vTiles', 'rTiles']) $(id).addEventListener('click', e => { const t = e.target.closest('[data-id]'); if (!t) return; chipSel = t.dataset.id; chipSig = ''; renderChips(); });""")
+  for (const id of ['vTiles', 'lTiles', 'rTiles', 'eTiles']) $(id).addEventListener('click', e => { const t = e.target.closest('[data-id]'); if (!t) return; chipSel = t.dataset.id; chipSig = ''; renderChips(); });""")
 rep("  $('ramK').onchange = () => { bee.setRamK(+$('ramK').value);", "  $('ramK').onchange = () => { bee.setRamK(+$('ramK').value); chipSig = '';")
 
 rep("""<span>Speaker <b id="spkInfo">quiet</b></span>""", """<span>Speaker <b id="spkInfo">quiet</b></span><span><label class="inline" for="beeSound" title="The speaker (PIO port B bit 6), played while the machine runs at real speed">Sound <select id="beeSound"><option value="on" selected>On</option><option value="off">Off</option></select></label></span>""")
