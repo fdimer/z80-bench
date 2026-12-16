@@ -87,6 +87,8 @@ label.inline { display: inline-flex; gap: 6px; align-items: center; color: var(-
 .vidtab td, .vidtab th { padding: 2px 8px 2px 0; text-align: left; vertical-align: top; white-space: nowrap; }
 .vidtab th { color: var(--muted); font-weight: 500; }
 .vidtab .on { color: var(--sel); font-weight: 600; }
+/* on a narrow screen the last column wraps, and anything still too wide scrolls inside the table, not the page */
+@media (max-width: 760px) { .vidtab { display: block; max-width: 100%; overflow-x: auto; } .vidtab td:last-child { white-space: normal; } }
 .bits { letter-spacing: 1px; }
 .dots i { display: inline-block; width: 11px; height: 11px; margin-right: 2px; border-radius: 2px; background: var(--line, #ccd); vertical-align: middle; }
 .dots i.on { background: var(--fg); }
