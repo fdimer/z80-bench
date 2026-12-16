@@ -85,6 +85,27 @@ for (const [code, rows] of Object.entries(TRS_FONT_SRC)) rows.split(',').forEach
 const TRS_VRAM_CHIPS = [['Z48', 0], ['Z47', 1], ['Z46', 2], ['Z45', 3], ['Z61', 4], ['Z62', 5], ['Z63', 7]];
 const TRS_RAM_CHIPS = [['Z17', 0], ['Z16', 1], ['Z18', 2], ['Z19', 3], ['Z15', 4], ['Z20', 5], ['Z14', 6], ['Z13', 7]];
 
+// The other chips with fault menus (pin numbers from the handbook's schematic, sheets 1 and 2, and Motorola's data sheet):
+//   Z33, Z34: the two 2K Level I ROMs (MM2716E; pin 20 is the chip select the decoder drives, ROMA* and ROMB*)
+//   Z29: MCM6670 character generator: A0-A5 from latch Z28 (video RAM bits 0-5), A6 from Z27 (bit 6), RS1-RS3 from
+//        the scan line counter (L1, L2, L4), D0-D4 to shift register Z10 (D4 is the leftmost dot), CS grounded
+//   Z59: 74LS175 latch on port FFh: D0 -> Q (pin 2) and D1 -> Q* (pin 6) make CASSOUT, D2 -> Q (pin 10) the motor
+//        relay, D3 -> Q* (pin 14) the 32/64-character line
+//   keyboard board: Z1 and Z2 (74LS05, open collector) invert A0-A7 onto the rows KR0-KR7; Z3 and Z4 (74LS368,
+//        inverting, enabled by KYBD* on pin 1) put the columns KC0-KC7 on D0-D7
+const lsPins = a => a.map(([n, name, k]) => [n, name, k || 'i']);
+MEM_PINOUTS.MM2716E = lsPins([[1, 'A7'], [2, 'A6'], [3, 'A5'], [4, 'A4'], [5, 'A3'], [6, 'A2'], [7, 'A1'], [8, 'A0'], [9, 'D0'], [10, 'D1'], [11, 'D2'], [12, 'GND', 'g'],
+  [13, 'D3'], [14, 'D4'], [15, 'D5'], [16, 'D6'], [17, 'D7'], [18, 'CS0/A11', 'c'], [19, 'A10'], [20, 'CS'], [21, 'CS1/A12', 'c'], [22, 'A9'], [23, 'A8'], [24, 'VCC', 'p']]);
+MEM_PINOUTS.MCM6670 = lsPins([[1, 'A6'], [2, 'A5'], [3, 'A4'], [4, 'A3'], [5, 'A2'], [6, 'A1'], [7, 'A0'], [8, 'RS3'], [9, 'GND', 'g'], [10, 'RS2'], [11, 'RS1'], [12, 'D0'], [13, 'D1'], [14, 'D2'], [15, 'D3'], [16, 'D4'], [17, 'CS'], [18, 'VCC', 'p']]);
+MEM_PINOUTS['74LS175'] = lsPins([[1, 'CLR'], [2, '1Q'], [3, '1Q*', 'c'], [4, '1D'], [5, '2D'], [6, '2Q*'], [7, '2Q', 'c'], [8, 'GND', 'g'], [9, 'CLK'], [10, '3Q'], [11, '3Q*', 'c'], [12, '3D'], [13, '4D'], [14, '4Q*'], [15, '4Q', 'c'], [16, 'VCC', 'p']]);
+MEM_PINOUTS['74LS05'] = lsPins([[1, '1A'], [2, '1Y'], [3, '2A'], [4, '2Y'], [5, '3A'], [6, '3Y'], [7, 'GND', 'g'], [8, '4Y'], [9, '4A'], [10, '5Y'], [11, '5A'], [12, '6Y'], [13, '6A'], [14, 'VCC', 'p']]);
+MEM_PINOUTS['74LS368'] = lsPins([[1, 'G1'], [2, '1A'], [3, '1Y'], [4, '2A'], [5, '2Y'], [6, '3A'], [7, '3Y'], [8, 'GND', 'g'], [9, '4Y'], [10, '4A'], [11, '5Y', 'c'], [12, '5A', 'c'], [13, '6Y', 'c'], [14, '6A', 'c'], [15, 'G2', 'c'], [16, 'VCC', 'p']]);
+['CS', 'CLR', 'G1', '2Q*', '4Q*'].forEach(n => MEM_ACTIVE_LOW.add(n));
+// which inverter drives each keyboard row: [chip, input pin, output pin] for KR0-KR7 (A0-A7)
+const TRS_ROW_DRV = [['Z1', '4A', '4Y'], ['Z1', '1A', '1Y'], ['Z1', '5A', '5Y'], ['Z2', '1A', '1Y'], ['Z1', '3A', '3Y'], ['Z1', '2A', '2Y'], ['Z1', '6A', '6Y'], ['Z2', '2A', '2Y']];
+// which buffer reads each keyboard column: [chip, input pin, output pin] for KC0-KC7 (D0-D7)
+const TRS_COL_BUF = [['Z3', '1A', '1Y'], ['Z3', '2A', '2Y'], ['Z3', '4A', '4Y'], ['Z3', '3A', '3Y'], ['Z4', '4A', '4Y'], ['Z4', '2A', '2Y'], ['Z4', '1A', '1Y'], ['Z4', '3A', '3Y']];
+
 // T-states per logged bus cycle (no wait states on the Model I)
 const TRS_CYC_T = { M1: 4, MR: 3, MW: 3, IR: 4, IW: 4, IA: 6 };
 
@@ -113,12 +134,13 @@ class TRS80 {
     this.rom = r.length > 12288 ? r.slice(0, 12288) : r;
     this.romEnd = this.rom.length ? (this.rom.length <= 4096 ? 0x1000 : 0x3000) : 0;
     this.level = TRS.ROM_SIZES[this.rom.length] || (this.rom.length ? 'custom' : 'none');
+    if (this.chips) this.buildChips();
   }
   powerOn() {
     // power-up: RAM and video RAM hold random contents, CPU starts at 0000h
     for (let i = 0; i < this.ram.length; i++) this.ram[i] = (i * 1103515245 + 12345) >>> 16 & 0xFF;
     for (let i = 0; i < 1024; i++) this.vram[i] = (i * 2654435761) >>> 24 & 0xBF;
-    this.cpu.reset(); this.t = 0; this.frameT = 0; this.modesel = 0; this.cassOut = 0; this.motor = 0; this.cassLatch = 0;
+    this.cpu.reset(); this.t = 0; this.frameT = 0; this.latch = 0; this.modesel = 0; this.cassOut = 0; this.motor = 0; this.cassLatch = 0;
     this.snow = []; this.snowPrev = []; this.snowFrame = -1;
     if (this.tape) this.tape.lastT = null;
   }
@@ -129,14 +151,60 @@ class TRS80 {
     const k16 = this.ramK >= 16;
     this.rbank = TRS_RAM_CHIPS.map(([id, bit]) => new MemChip(id, k16 ? '4116' : '4096', `RAM, bit ${bit}`, k16 ? '4000h-7FFFh' : '4000h-4FFFh',
       this.ram, 0, k16 ? 14 : 12, { dram: true, bit, mux: k16 ? 7 : 6, en: k16 ? 'RAS' : 'CS' }));
-    this.chips = [...this.vbank, ...this.rbank];
+    // the two Level I ROMs are on the board; a Level II set (12K) sits on its own board, which the handbook does not cover
+    this.roms = this.rom.length === 4096 || this.rom.length === 2048 ? [['Z33', 0, 'Level I ROM A', '0000h-07FFh'], ['Z34', 0x800, 'Level I ROM B', '0800h-0FFFh']].filter(r => r[1] < this.rom.length)
+      .map(([id, at, what, range]) => new MemChip(id, 'MM2716E', what, range, this.rom, at, 11, { rom: true, en: 'CS' })) : [];
+    this.cgen = new BoardChip('Z29', 'MCM6670', 'character generator', 'video');
+    this.port = new BoardChip('Z59', '74LS175', 'port FFh latch', 'cassette out, motor, 32/64');
+    this.kchips = [new BoardChip('Z1', '74LS05', 'keyboard row drivers', 'A0-A2, A4-A6'), new BoardChip('Z2', '74LS05', 'keyboard row drivers', 'A3, A7'),
+      new BoardChip('Z3', '74LS368', 'keyboard column buffers', 'D0-D3'), new BoardChip('Z4', '74LS368', 'keyboard column buffers', 'D4-D7')];
+    this.lchips = [this.cgen, this.port, ...this.kchips];
+    this.chips = [...this.vbank, ...this.rbank, ...this.roms, ...this.lchips];
     this.chipById = Object.fromEntries(this.chips.map(c => [c.id, c]));
-    this.banks = [this.vbank, this.rbank];
+    this.banks = [this.vbank, this.rbank, ...this.roms.map(c => [c])];
     for (const [id, pin, v] of old) if (this.chipById[id] && MEM_PINOUTS[this.chipById[id].part].some(q => q[1] === pin)) this.chipById[id].setFault(pin, v);
-    for (const b of this.banks) memBankFlag(b); this.faulty = this.chips.some(c => c.faulty);
+    this.reflag();
   }
-  setFault(id, pin, v) { memSetFault(this, id, pin, v); }
-  clearFaults(id) { if (id) { this.chipById[id].f = {}; this.chipById[id].recalc(); for (const b of this.banks) memBankFlag(b); this.faulty = this.chips.some(c => c.faulty); } else memClearFaults(this); }
+  reflag() { for (const b of this.banks) memBankFlag(b); this.faulty = this.chips.some(c => c.faulty); this.refault(); }
+  // what the faults on the chips that are not memory do, worked out once each time they change
+  refault() {
+    const fx = this.fx = {}, G = this.cgen.lv, L = this.port.lv, K = Object.fromEntries(this.kchips.map(c => [c.id, c.lv]));
+    // Z29: address and row-select inputs forced, outputs forced; with CS high its outputs float, which the shift register reads as 1s
+    fx.gAnd = 0x7F; fx.gOr = 0; for (let i = 0; i < 7; i++) if ('A' + i in G) { if (G['A' + i]) fx.gOr |= 1 << i; else fx.gAnd &= ~(1 << i); }
+    fx.rsAnd = 7; fx.rsOr = 0; for (let i = 0; i < 3; i++) if ('RS' + (i + 1) in G) { if (G['RS' + (i + 1)]) fx.rsOr |= 1 << i; else fx.rsAnd &= ~(1 << i); }
+    fx.dAnd = 0x1F; fx.dOr = 0; for (let i = 0; i < 5; i++) if ('D' + i in G) { if (G['D' + i]) fx.dOr |= 1 << i; else fx.dAnd &= ~(1 << i); }
+    fx.gOff = G.CS === 1; fx.cgen = this.cgen.faulty;
+    // Z59
+    fx.lAnd = 0x0F; fx.lOr = 0; ['1D', '2D', '3D', '4D'].forEach((n, i) => { if (n in L) { if (L[n]) fx.lOr |= 1 << i; else fx.lAnd &= ~(1 << i); } });
+    fx.lStop = 'CLK' in L; fx.lClr = L.CLR === 0; fx.port = this.port.faulty;
+    // keyboard: rows that are always or never pulled low, columns that always or never read as a key
+    fx.rowOn = 0; fx.rowOff = 0; fx.colOn = 0; fx.colOff = 0; fx.kOff = 0; fx.kbd = this.kchips.some(c => c.faulty);
+    TRS_ROW_DRV.forEach(([z, a, y], r) => { const lv = K[z];
+      if (y in lv) { if (lv[y]) fx.rowOff |= 1 << r; else fx.rowOn |= 1 << r; }        // output held: low selects the row for good
+      else if (a in lv) { if (lv[a]) fx.rowOn |= 1 << r; else fx.rowOff |= 1 << r; } });  // input high (or open): the inverter pulls the row low
+    TRS_COL_BUF.forEach(([z, a, y], c) => { const lv = K[z];
+      if (lv.G1 === 1) fx.kOff |= 1 << c;                                               // buffers off: the bit floats high
+      else if (y in lv) { if (lv[y]) fx.colOn |= 1 << c; else fx.colOff |= 1 << c; }
+      else if (a in lv) { if (lv[a]) fx.colOff |= 1 << c; else fx.colOn |= 1 << c; } });  // input low reads as a key down (the buffer inverts)
+    if (this.latch !== undefined) this.portOut();
+  }
+  setFault(id, pin, v) { this.chipById[id].setFault(pin, v); this.reflag(); }
+  clearFaults(id) { for (const c of this.chips) if (!id || c.id === id) { c.f = {}; c.recalc(); } this.reflag(); }
+  // the latch's outputs as the cassette circuit, the relay driver and the video circuit see them
+  portOut() {
+    const L = this.port.lv; let v = this.fx.lClr ? 0 : this.latch;
+    const b0 = '1Q' in L ? L['1Q'] : v & 1, b1 = '2Q*' in L ? L['2Q*'] ^ 1 : v >> 1 & 1, mot = '3Q' in L ? L['3Q'] : v >> 2 & 1, ms = '4Q*' in L ? L['4Q*'] ^ 1 : v >> 3 & 1;
+    this.cassOut = b0 | b1 << 1; this.motor = mot; this.modesel = ms;
+  }
+  // five dots of a character on scan line y (bit 4 the leftmost), through Z29
+  glyph(v, y) {
+    const fx = this.fx;
+    if (!fx.cgen) return y < 7 ? TRS_FONT[(v & 0x7F) * 7 + y] : 0;
+    if (y >= 8) return 0;                          // L8 blanks the last four lines of the row whatever Z29 gives
+    if (fx.gOff) return 0x1F;
+    const row = y & fx.rsAnd | fx.rsOr, code = v & fx.gAnd | fx.gOr;
+    return (row < 7 ? TRS_FONT[code * 7 + row] : 0) & fx.dAnd | fx.dOr;
+  }
   faultList() { return memFaultList(this); }
   setRamK(k) { this.ramK = k; this.buildChips(); }
   onBoardTop() { return this.ramK >= 16 ? 0x8000 : 0x5000; }
@@ -146,7 +214,7 @@ class TRS80 {
 
   // ---- memory ----
   read(a) {
-    if (a < 0x3800) return a < this.romEnd ? (a < this.rom.length ? this.rom[a] : 0xFF) : 0xFF;
+    if (a < 0x3800) return a < this.romEnd ? (a < this.rom.length ? this.romAt(a) : 0xFF) : 0xFF;
     if (a < 0x3C00) return this.kbd(a);
     if (a < 0x4000) { this.vidAccess(); return this.vread(a & 0x3FF); }
     if (a >= this.ramTop()) return 0xFF;
@@ -191,7 +259,13 @@ class TRS80 {
     if (nowFrame > this.snowFrame + 1) return [];
     return nowFrame === this.snowFrame + 1 ? this.snow : this.snowPrev;
   }
-  kbd(a) { let v = 0; for (let r = 0; r < 8; r++) if (a & (1 << r)) v |= this.keys[r]; return v; }
+  romAt(a) { const c = this.roms.length ? this.roms[a >> 11] : null; return c && c.faulty ? memBankRead([c], a & 0x7FF, true) : this.rom[a]; }
+  kbd(a) {
+    const fx = this.fx; let rows = a & 0xFF;
+    if (fx.kbd) rows = rows & ~fx.rowOff | fx.rowOn;
+    let v = 0; for (let r = 0; r < 8; r++) if (rows & (1 << r)) v |= this.keys[r];
+    return fx.kbd ? v & ~fx.colOff | fx.colOn | fx.kOff : v;
+  }
   peek(a) { return this.read(a & 0xFFFF); }
 
   // ---- I/O: port FFh only (decoded from A0-A7) ----
@@ -208,7 +282,8 @@ class TRS80 {
   output(p, v) {
     if ((p & 0xFF) !== 0xFF) return;
     this.tapeSync();
-    this.cassOut = v & 3; this.motor = (v >> 2) & 1; this.modesel = (v >> 3) & 1;
+    if (this.fx.port) { if (!this.fx.lStop) this.latch = v & 0x0F & this.fx.lAnd | this.fx.lOr; } else this.latch = v & 0x0F;
+    this.portOut();
     if (this.tape) this.tape.out(this.cassOut, this.motor);
     // writing the port resets the cassette input flip-flop, unless the level detector is still holding it set
     this.cassLatch = this.tape && this.tape.active ? 1 : 0;
@@ -233,7 +308,7 @@ class TRS80 {
     const rows = [];
     for (let y = 0; y < 12; y++) {
       if (v & 0x80) { const blk = v >> ((y >> 2) * 2); rows.push((blk & 1 ? 0b111000 : 0) | (blk & 2 ? 0b000111 : 0)); }
-      else rows.push(y < 7 ? TRS_FONT[(v & 0x7F) * 7 + y] << 1 : 0);
+      else rows.push(this.glyph(v, y) << 1);
     }
     return rows;
   }
@@ -260,7 +335,7 @@ class TRS80 {
         if (v & 0x80) {                 // graphics: 2 x 3 blocks, each 3 dots wide and 4 lines high
           const blk = v >> ((y >> 2) * 2);
           bits = (blk & 1 ? 0b111000 : 0) | (blk & 2 ? 0b000111 : 0);
-        } else if (y < 7) bits = TRS_FONT[(v & 0x7F) * 7 + y] << 1;   // 5 dots plus a blank column
+        } else if (y < 7 || this.fx.cgen) bits = this.glyph(v, y) << 1;   // 5 dots plus a blank column
         if (this.modesel) {             // 32-character mode: dots doubled across a pair of cells
           const half = c & 1, wide = [];
           for (let d = 5; d >= 0; d--) wide.push((bits >> d) & 1, (bits >> d) & 1);

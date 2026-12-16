@@ -2,7 +2,7 @@
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const ctx = { console }; vm.createContext(ctx);
 for (const f of ['z80core.js', 'z80asm.js', 'memchips.js', 'trs80cass.js', 'trs80.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'src', f), 'utf8'), ctx, { filename: f });
-vm.runInContext('this.TRS80 = TRS80; this.TRS = TRS; this.assemble = assemble; this.trsKeyFor = trsKeyFor; this.TRSCassette = TRSCassette; this.CASS = CASS;', ctx);
+vm.runInContext('this.TRS80 = TRS80; this.TRS = TRS; this.TRS_FONT = TRS_FONT; this.assemble = assemble; this.trsKeyFor = trsKeyFor; this.TRSCassette = TRSCassette; this.CASS = CASS;', ctx);
 let fails = 0; const ok = (c, m) => { if (!c) { fails++; console.log('FAIL', m); } else console.log('ok  ', m); };
 const src = `
         ORG  0
@@ -59,6 +59,38 @@ m.setFault('Z62', 'DOUT', 1);                        // bit 5 stuck high: 'A' (4
 ok(m.peek(0x3C10) === 0x21, 'Z62 output stuck high: 41h reads back as 21h (bit 5 set, so Z30 clears bit 6)');
 m.clearFaults();
 ok(m.peek(0x3C10) === 0x41, 'faults cleared');
+// ---- the chips that are not RAM: ROMs, character generator, port latch, keyboard ----
+{ const F = ctx.TRS_FONT, H = 0x48;
+  ok(m.roms.map(c => c.id).join(' ') === 'Z33 Z34' && m.roms[0].part === 'MM2716E' && m.cgen.id === 'Z29' && m.port.id === 'Z59' && m.kchips.map(c => c.id).join(' ') === 'Z1 Z2 Z3 Z4', 'Z33 and Z34 (Level I ROMs), Z29, Z59 and the four keyboard chips Z1-Z4');
+  const r1 = m.read(1), r801 = rom[0x801];
+  m.setFault('Z33', 'D0', 1); ok(m.read(1) === (r1 | 1) && m.read(0x801) === r801, 'Z33 data pin 0 stuck high: 0000h-07FFh gains bit 0, ROM B is untouched');
+  m.setFault('Z33', 'D0', null); m.setFault('Z34', 'CS', 1); ok(m.read(0x801) === 0xFF && m.read(1) === r1, 'Z34 chip select stuck high: 0800h-0FFFh reads FFh'); m.clearFaults('Z34');
+  // character generator
+  ok(m.glyph(H, 0) === F[H * 7] && m.glyph(H, 7) === 0, 'no faults: Z29 gives the font, seven rows');
+  m.setFault('Z29', 'A0', 1); ok(m.glyph(H, 3) === F[(H | 1) * 7 + 3], 'Z29 A0 stuck high: H shows as I'); m.clearFaults('Z29');
+  m.setFault('Z29', 'RS1', 0); ok(m.glyph(H, 3) === F[H * 7 + 2] && m.glyph(H, 9) === 0, 'Z29 RS1 stuck low: each odd row repeats the even one; the lines below stay blank'); m.clearFaults('Z29');
+  m.setFault('Z29', 'D4', 0); ok((m.glyph(H, 0) & 0x10) === 0 && (F[H * 7] & 0x10) !== 0, 'Z29 D4 stuck low: the left dot column is missing'); m.clearFaults('Z29');
+  m.setFault('Z29', 'CS', 1); ok(m.glyph(0x20, 2) === 0x1F && m.cellDots(0x20)[2] === 0x3E, 'Z29 chip select high: every character cell is a block of 5 by 7 dots'); m.clearFaults('Z29');
+  // port latch
+  m.output(0xFF, 0x0D); ok(m.cassOut === 1 && m.motor === 1 && m.modesel === 1, 'no faults: port FFh sets cassette level, motor and 32-character mode');
+  m.setFault('Z59', '3Q', 0); ok(m.motor === 0 && m.modesel === 1, 'Z59 pin 10 stuck low: the motor relay never closes');
+  m.clearFaults('Z59'); ok(m.motor === 1, 'cleared: the latch still holds what was written');
+  m.setFault('Z59', '4D', 0); m.output(0xFF, 0x08); ok(m.modesel === 0, 'Z59 D input for bit 3 stuck low: 32-character mode cannot be set'); m.clearFaults('Z59');
+  m.output(0xFF, 0x08); m.setFault('Z59', 'CLK', 1); m.output(0xFF, 0x00); ok(m.modesel === 1, 'Z59 with no clock: the port keeps its last value');
+  m.clearFaults('Z59'); m.setFault('Z59', 'CLR', 0); ok(m.modesel === 0 && m.cassOut === 0, 'Z59 CLR held low: all outputs at rest'); m.clearFaults('Z59'); m.output(0xFF, 0);
+  // keyboard: A is row 0 (A0, Z1 pins 9 and 8), column 1 (Z3 pins 4 and 5)
+  m.releaseAll(); m.setKey('A', true);
+  ok(m.kbd(0x01) === 0x02 && m.kbd(0x02) === 0, 'no faults: A reads on row 0 only');
+  m.setFault('Z1', '4Y', 1); ok(m.kbd(0x01) === 0, 'Z1 pin 8 (row 0 driver output) stuck high: the row is never pulled low and its keys are dead'); m.clearFaults('Z1');
+  m.setFault('Z1', '4Y', 0); ok(m.kbd(0x02) === 0x02, 'the same output stuck low: row 0 is always selected, so A shows up on every row (as I, Q, Y ...)'); m.clearFaults('Z1');
+  m.setFault('Z1', '4A', 0); ok(m.kbd(0x01) === 0, 'Z1 pin 9 (A0 input) stuck low: row 0 is never selected'); m.clearFaults('Z1');
+  m.setFault('Z3', '2A', 1); ok(m.kbd(0x01) === 0, 'Z3 pin 4 (column 1 input) stuck high: D1 never shows a key'); m.clearFaults('Z3');
+  m.releaseAll(); m.setFault('Z3', '2Y', 1); ok(m.kbd(0x80) === 0x02, 'Z3 pin 5 (D1 output) stuck high: a key seems down in column 1 of every row'); m.clearFaults('Z3');
+  m.setFault('Z4', 'G1', 1); ok(m.kbd(0x01) === 0xF0, 'Z4 enable stuck high: D4-D7 float high, four keys seem down'); m.clearFaults('Z4');
+  m.setFault('Z2', '2A', 1); m.setKey('SHIFT', true); ok(m.kbd(0x01) === 0x01, 'Z2 pin 3 (A7 input) stuck high: row 7 is always selected, so SHIFT reads as @ too'); m.clearFaults(); m.releaseAll();
+  ok(!m.faulty && m.kbd(0xFF) === 0, 'all cleared');
+  const m2 = new ctx.TRS80(new Uint8Array(12288)); ok(m2.roms.length === 0 && m2.chipById.Z29, 'a Level II ROM has no chips on this board; the rest are there');
+}
 m.setFault('Z17', 'CAS', 'z');                       // D0 chip out of circuit: bit 0 floats high
 m.ram[0x1000] = 0; m.write(0x5000, 0xFF); ok(m.peek(0x5000) === 0xFF && (m.ram[0x1000] & 1) === 0, 'Z17 without CAS: D0 reads 1, and its write is lost');
 m.clearFaults();

@@ -412,6 +412,7 @@ rep("""#pScreen { grid-column: 1 / 4; }
 .ctile { border: 1px solid var(--line, #ccd); border-radius: 6px; padding: 6px; background: var(--bg); cursor: pointer; text-align: left; font: inherit; color: inherit; }
 .ctile.sel { outline: 2px solid var(--sel); }
 .ctile.fault { border-color: #c0392b; }
+.ctile.logic i { font-style: normal; font-size: 11px; opacity: .75; margin-right: 5px; }
 .ctile canvas { display: block; image-rendering: pixelated; background: #07090c; margin-bottom: 4px; }
 .ctile b { font-size: 12.5px; } .ctile span { font-size: 11.5px; color: var(--muted); margin-left: 4px; }
 .ctile .nf { color: #c0392b; display: block; margin: 0; }
@@ -432,9 +433,10 @@ rep("""    </section>
       <p class="hint" id="vidHint">The divider chain (sheet 2 of the schematic) scans the video RAM: one character per CPU clock, 112 clocks a line (Z65 and C1 count the columns, Z50 the groups of eight: 0–7 shown, 8–13 the right border and retrace), 12 scan lines a row (Z12: L1, L2, L4 counting the character's rows, L8 the five blank lines), 22 rows a frame (Z32: rows 16–21 are the top and bottom borders). Each byte is latched into Z28 (bits 0–5) and Z27 (graphics bit, bit 6, L8, BLANK*); Z29, the MCM6670 character generator, or Z8, the graphics multiplexer, gives the row of dots, and the shift register sends them out. When the CPU takes the video RAM (VID* low), Z7 clears the latches, so the beam draws black for about three characters: the snow. Shown: the beam at the current T-state, or shift-click a character on the screen to look at that cell.</p>
     </section>
     <section class="panel" id="pChips">
-      <h2>Memory chips <span class="aside" id="chipInfo">click a chip for its pins and faults</span></h2>
+      <h2>Chips <span class="aside" id="chipInfo">click a chip for its pins and faults</span></h2>
       <div class="chipgrp"><h3>Video RAM: seven 2102 static RAMs (1K × 1), shown in screen layout</h3><div class="chiptiles" id="vTiles"></div></div>
       <div class="chipgrp"><h3 id="rTitle">RAM: eight dynamic RAMs</h3><div class="chiptiles" id="rTiles"></div></div>
+      <div class="chipgrp"><h3 id="lTitle">ROMs, character generator, port latch and the keyboard board's chips</h3><div class="chiptiles" id="lTiles"></div></div>
       <div id="chipSel"></div>
       <p class="hint">Board numbers and bit order from the Technical Reference Handbook (1978) schematic. Each chip holds one bit of every byte; its map shows that bit for every address (white = 1). The video RAM maps are laid out like the screen (64 × 16); the RAM maps run row by row from 4000h. To simulate a fault, pick a chip, then set a pin: Open lifts it (an input then floats high), Low or High holds it there. An address pin fault makes the chip use the wrong cell; DIN or DOUT faults change that bit on writes or reads; chip select (CE, CS) high or a RAS or CAS fault takes the chip out of circuit, so its bit reads 1; WE high loses writes. Video RAM faults change the picture as well as what the CPU reads; a bad RAM chip is what Level I's memory size test runs into. RAM above 7FFFh (an Expansion Interface) has no chips here.</p>
     </section>
@@ -495,18 +497,36 @@ function renderVideo() {
   if (sig !== vid.sig) { vid.sig = sig; $('vidChain').innerHTML = html(chain); $('vidData').innerHTML = html(data); }
 }
 // ---------- memory chips ----------
-const CHIP_PIN_LABEL = { WE: 'WE (R/W)', DIN: 'DIN', DOUT: 'DOUT' };
+const CHIP_PIN_LABEL = { WE: 'WE (R/W)', DIN: 'DIN', DOUT: 'DOUT',
+  Z59: { '1D': '1D (D0)', '2D': '2D (D1)', '3D': '3D (D2)', '4D': '4D (D3)', '1Q': '1Q cass out', '2Q*': '2Q* cass out', '3Q': '3Q motor', '4Q*': '4Q* 32/64' },
+  Z1: { '4A': '4A (A0)', '4Y': '4Y KR0', '1A': '1A (A1)', '1Y': '1Y KR1', '5A': '5A (A2)', '5Y': '5Y KR2', '3A': '3A (A4)', '3Y': '3Y KR4', '2A': '2A (A5)', '2Y': '2Y KR5', '6A': '6A (A6)', '6Y': '6Y KR6' },
+  Z2: { '1A': '1A (A3)', '1Y': '1Y KR3', '2A': '2A (A7)', '2Y': '2Y KR7', '3A': '3A spare', '3Y': '3Y spare', '4A': '4A spare', '4Y': '4Y spare', '5A': '5A spare', '5Y': '5Y spare', '6A': '6A spare', '6Y': '6Y spare' },
+  Z3: { G1: 'G1 (KYBD*)', '1A': '1A KC0', '1Y': '1Y (D0)', '2A': '2A KC1', '2Y': '2Y (D1)', '3A': '3A KC3', '3Y': '3Y (D3)', '4A': '4A KC2', '4Y': '4Y (D2)' },
+  Z4: { G1: 'G1 (KYBD*)', '1A': '1A KC6', '1Y': '1Y (D6)', '2A': '2A KC5', '2Y': '2Y (D5)', '3A': '3A KC7', '3Y': '3Y (D7)', '4A': '4A KC4', '4Y': '4Y (D4)' } };
+const CHIP_NOTES = {
+  MM2716E: 'The two Level I ROMs, 2K each. Pin 20 is the chip select the address decoder drives (ROMA* or ROMB*). The chips\' contents are not drawn here.',
+  MCM6670: 'A0–A6 are the character code (bits 0–5 from latch Z28, bit 6 from Z27), RS1–RS3 the scan line of the character (L1, L2, L4), D0–D4 the five dots, D4 the leftmost. With CS high the outputs float and the shift register reads them as dots. Graphics cells do not go through this chip.',
+  '74LS175': 'Clocked by each write to port FFh. D0 and D1 make the cassette output, D2 the motor relay, D3 the 32 or 64 character line. With no clock the outputs keep their last value; CLR low puts them at rest.',
+  '74LS05': 'Open-collector inverters: an address line high pulls its row of keys low. An output stuck low keeps the row selected, so its keys show up on every row; stuck high or open, the row\'s keys are dead.',
+  '74LS368': 'Inverting buffers, switched on by KYBD* on pin 1, that put the key columns on the data bus. A column input held low reads as a key down. With the enable high the four bits float and read as 1s. (An output stuck while the keyboard is not being read would also disturb the data bus; that is not shown.)'
+};
 let chipSel = 'Z63', chipSig = '', chipT = 0;
 const tileCv = {};
 function chipTiles() {
   const k16 = trs.ramK >= 16;
   $('rTitle').textContent = k16 ? 'RAM: eight 4116 dynamic RAMs (16K × 1), 4000h–7FFFh' : 'RAM: eight 4096 dynamic RAMs (4K × 1), 4000h–4FFFh';
-  const sig = trs.chips.map(c => c.id + c.part + Object.keys(c.f).length).join() + chipSel;
+  const sig = trs.chips.map(c => c.id + c.part + Object.keys(c.f).length).join() + chipSel + trs.rom.length;
+  if (!trs.chipById[chipSel]) chipSel = 'Z63';
   if (sig === chipSig) return; chipSig = sig;
   const tile = c => { const n = Object.keys(c.f).length; return `<button type="button" class="ctile${c.id === chipSel ? ' sel' : ''}${n ? ' fault' : ''}" data-id="${c.id}" title="${c.id}: ${c.part}, ${c.what}"><canvas width="${c.part === '2102' ? 64 : k16 ? 128 : 64}" height="${c.part === '2102' ? 16 : k16 ? 128 : 64}" style="width:${c.part === '2102' ? 128 : 128}px;height:${c.part === '2102' ? 32 : 128}px"></canvas><b>${c.id}</b><span>${c.part === '2102' ? 'bit ' + c.bit : 'D' + c.bit}</span>${n ? `<span class="nf">${n} fault${n > 1 ? 's' : ''}</span>` : ''}</button>`; };
   const vt = trs.vbank.map(tile); vt.splice(6, 0, `<div class="ctile virt" title="No chip: Z30 makes bit 6"><div style="width:128px;height:32px;display:flex;align-items:center;justify-content:center;font-size:11.5px">NOR of bits 5, 7</div><b>Z30</b><span>bit 6</span></div>`);
   $('vTiles').innerHTML = vt.join('');
   $('rTiles').innerHTML = trs.rbank.map(tile).join('');
+  // ROMs and logic chips show their name only (a ROM's bits are its contents)
+  const ltile = c => { const n = Object.keys(c.f).length; return `<button type="button" class="ctile logic${c.id === chipSel ? ' sel' : ''}${n ? ' fault' : ''}" data-id="${c.id}" title="${c.id}: ${c.part}, ${c.what}, ${c.range}"><i>${c.part}</i><b>${c.id}</b><span>${c.what.replace('keyboard ', '')}</span>${n ? `<span class="nf">${n} fault${n > 1 ? 's' : ''}</span>` : ''}</button>`; };
+  $('lTiles').innerHTML = [...trs.roms, ...trs.lchips].map(ltile).join('');
+  $('lTitle').textContent = (trs.roms.length ? 'Level I ROMs, c' : trs.level === 'Level II' ? 'Level II ROMs are on their own board and have no chips here. C' : 'C') + 'haracter generator, port latch and the keyboard board\'s chips';
+  const nf = trs.faultList().length; $('chipInfo').textContent = nf ? `${nf} chip fault${nf > 1 ? 's' : ''} set` : 'click a chip for its pins and faults';
   for (const c of trs.chips) tileCv[c.id] = document.querySelector(`.ctile[data-id="${c.id}"] canvas`);
   chipDetail();
 }
@@ -522,12 +542,12 @@ function chipDetail() {
   const c = trs.chipById[chipSel]; if (!c) { $('chipSel').innerHTML = ''; return; }
   const pins = MEM_PINOUTS[c.part];
   const sel = (name, kind) => {
-    if (kind === 'p' || kind === 'g') return `<span class="muted">${kind === 'g' ? 'ground' : 'supply'}</span>`;
+    if (kind === 'p' || kind === 'g' || kind === 'c') return `<span class="muted">${kind === 'g' ? 'ground' : kind === 'c' ? 'not used' : 'supply'}</span>`;
     const v = c.f[name], cur = v === undefined ? '' : v === 'z' ? 'z' : String(v);
     return `<select data-pin="${name}" aria-label="${c.id} pin ${name}">${[['', 'OK'], ['z', 'Open'], ['0', 'Low'], ['1', 'High']].map(([k, t]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${t}</option>`).join('')}</select>`;
   };
   $('chipSel').innerHTML = `<div class="row" style="align-items:baseline;gap:12px"><b>${c.id}</b><span>${c.part}, ${c.what} (${c.range})</span><button type="button" id="chipClr" class="small">Clear this chip</button><button type="button" id="chipClrAll" class="small">Clear all chip faults</button></div>
-    <div class="pinlist mono">${pins.map(([n, name, kind]) => `<label class="${c.f[name] !== undefined ? 'flt' : ''}"><span>${String(n).padStart(2)} ${CHIP_PIN_LABEL[name] || name}</span>${sel(name, kind)}</label>`).join('')}</div>`;
+    <div class="pinlist mono">${pins.map(([n, name, kind]) => `<label class="${c.f[name] !== undefined ? 'flt' : ''}"><span>${String(n).padStart(2)} ${(CHIP_PIN_LABEL[c.id] || {})[name] || CHIP_PIN_LABEL[name] || name}</span>${sel(name, kind)}</label>`).join('')}</div>${CHIP_NOTES[c.part] ? `<p class="hint">${CHIP_NOTES[c.part]}</p>` : ''}`;
   $('chipClr').onclick = () => { trs.clearFaults(c.id); disDirty = true; chipSig = ''; render(); };
   $('chipClrAll').onclick = () => { trs.clearFaults(); disDirty = true; chipSig = ''; render(); };
   for (const s of $('chipSel').querySelectorAll('select')) s.onchange = () => { const v = s.value; trs.setFault(c.id, s.dataset.pin, v === '' ? null : v === 'z' ? 'z' : +v); disDirty = true; chipSig = ''; render(); };
@@ -547,7 +567,7 @@ function bindTrs() {
     let col = Math.floor(x / 6), row = Math.floor(y / 12); if (trs.modesel) col &= ~1;
     probe = Math.max(0, Math.min(15, row)) * 64 + Math.max(0, Math.min(63, col)); renderVideo();
   });
-  for (const id of ['vTiles', 'rTiles']) $(id).addEventListener('click', e => { const t = e.target.closest('[data-id]'); if (!t) return; chipSel = t.dataset.id; chipSig = ''; renderChips(); });""")
+  for (const id of ['vTiles', 'rTiles', 'lTiles']) $(id).addEventListener('click', e => { const t = e.target.closest('[data-id]'); if (!t) return; chipSel = t.dataset.id; chipSig = ''; renderChips(); });""")
 
 # for the documentation's screenshot script and for tests: the machine, the CPU and a redraw
 rep("// ---------- init ----------", "// ---------- init ----------\nwindow.trsBench = { trs, cpu, render: () => { disDirty = true; render(); }, followBeam: () => { probe = null; } };")
