@@ -182,7 +182,10 @@ class Osborne {
     this.fdc = new WD1793(OSB.CPU_HZ, { clock: 1, maxCyl: 42 });
     this.drives = [{ disk: null, cyl: 0 }, { disk: null, cyl: 0 }];      // drive 1 (A) and drive 2 (B)
     this.fdc.onIntrq = l => { if (this.conn.fdc && this.conn.pia1) this.pia1.setCB1(l ? 1 : 0); };
-    this.pia0.onPB = () => this.fdcLines();
+    // PB3 drives the audio transducer X2 through a 7406 inverter (UF7): the level is sampled into a ring buffer as
+    // emulated time passes, and the page plays it
+    this.speaker = 1; this.spkEdges = 0; this.abuf = new Float32Array(32768); this.aw = 0; this.audioRate = 0; this.audioT = 0; this.audioAcc = 0;
+    this.pia0.onPB = v => { this.fdcLines(); const s = (v >> 3) & 1; if (s !== this.speaker) { this.audioSync(); this.speaker = s; this.spkEdges++; this.spkT = this.now; } };
     this.bus = {
       read: a => this.read(a), write: (a, v) => this.write(a, v),
       input: p => this.input(p), output: (p, v) => this.output(p, v)
@@ -209,6 +212,8 @@ class Osborne {
     this.sioc = new BoardChip('UD4', 'SIO', 'Z80A SIO/2: modem (A) and printer (B) ports', 'ports 0Ch-0Fh', { label: 'UD4' });
     this.fdcc = new BoardChip('UB17', 'FD1793', 'floppy disk controller', 'ports 08h-0Bh', { label: 'UB17' });
     this.chips.push(this.piac[0], this.piac[1], this.sioc, this.fdcc);
+    this.ieeeBuild();                                     // the IEEE-488 / parallel port: see osbieee.js
+    this.vidBuild(OSB_PINOUTS);                           // the display's data path: see osbvideo.js
     this.ctcc = new BoardChip('UD1', '8253', '8253 timer: the serial ports\' clocks', 'ports 04h-07h', { label: 'UD1' }); this.chips.push(this.ctcc);
     this.chipById = {}; for (const c of this.chips) this.chipById[c.id] = c;
     this.acc = new Uint32Array(11);          // accesses: 0-7 the byte-wide chips in the order above, 8 and 9 the two DRAM banks, 10 the disk controller
@@ -315,6 +320,7 @@ class Osborne {
     N.RAS1 = { label: 'RAM board RAS line of row 1 (U17-U24)', d: -1, pins: b1.map(c => [c, 'RAS']) };
     N.CAS = { label: 'RAM board CAS line', d: -1, pins: all.map(c => [c, 'CAS']) };
     N.WE = { label: 'RAM board write enable line', d: -1, pins: all.map(c => [c, 'WE']) };
+    this.vidNets(N);
     return (this.NETS = N);
   }
   // Faults changed: what the Z80's pins do. An address pin at a level changes the address for everything; a data pin
@@ -327,6 +333,7 @@ class Osborne {
     if (z.NMI === 0 && !this.nmiLow && this.cpu) this.cpu.nmiPending = true;
     this.nmiLow = z.NMI === 0;
     if (this.piac) this.ioFaults();
+    if (this.vc) this.vidRefault();
   }
   // ---- what the I/O chips' pin faults do ----
   // The PIAs (sheets 4 and 14): CS0 and CS1 are tied to +5 V, CS2* is the decoder's SYS SEL or 488 SEL, E is 68 ENABLE
@@ -481,7 +488,7 @@ class Osborne {
       case 3: return this.conn.sio ? this.sio.read(r) : 0xFF;    // A1 = B/A, A0 = C/D
       case 4: return this.conn.pia1 ? this.pia1.read(r) : 0xFF;
       case 5: return this.kbdRead(p >> 8);
-      case 6: return this.rtc;
+      case 6: return this.rtcRead();
       default: return 0xFF;
     }
   }
@@ -541,7 +548,7 @@ class Osborne {
     if (lo & 0x80) return v;
     switch ((lo >> 2) & 7) {
       case 5: return v & this.kbdRead(p >> 8);
-      case 6: return v & this.rtc;
+      case 6: return v & this.rtcRead();
     }
     return v;
   }
@@ -598,7 +605,7 @@ class Osborne {
     const vb = this.frameT >= OSB.VBL_LINE * OSB.LINE_T;
     if (vb !== this.vblank) {
       this.vblank = vb; this.pia0.setCB1(vb ? 1 : 0);
-      if (vb) this.rtc = (this.rtc + 1) & 0xFF;               // 74LS393 clocked by vertical blanking
+      if (vb) this.rtcTick();                                 // 74LS393 clocked by vertical blanking
     }
   }
   // ---- the serial clocks: t T-states of the processor's clock ----
@@ -635,6 +642,13 @@ class Osborne {
     return { baud, tx, rx, whyTx: ch ? w.whyTxB : w.whyTxA, whyRx: ch ? w.whyRxB : w.whyRxA, mult: c.mult(), txBits: c.txBits(), rxBits: c.rxBits(), parity: c.wr[4] & 1 ? (c.wr[4] & 2 ? 'even' : 'odd') : 'none', stop: c.stop(),
       txOn: !!(c.wr[5] & 8), rxOn: !!(c.wr[3] & 1), sync: c.syncMode(), rts: c.rtsPin() === 0, dtr: c.dtrPin() === 0 };
   }
+  audioSync() {
+    if (!this.audioRate) return;
+    let n = (this.now - this.audioT) * this.audioRate / OSB.CPU_HZ + this.audioAcc; this.audioT = this.now;
+    if (n < 0 || n > this.audioRate) { this.audioAcc = 0; return; }
+    const whole = Math.floor(n); this.audioAcc = n - whole;
+    const lv = this.speaker ? 0.5 : -0.5; for (let i = 0; i < whole; i++) this.abuf[this.aw++ & 32767] = lv;
+  }
   // plug a device into a port, or pull it out: while it is in, it holds CTS and DCD active (and the modem port's DSR)
   plug(ch, on) {
     this.plugged[ch] = !!on; const c = this.sio.ch[ch];
@@ -661,9 +675,13 @@ class Osborne {
     return out;
   }
   // pixel intensities 0 (off), 1 (half), 2 (full) for a 640 x 240 frame
+  // The dots follow the gates of schematic sheet 11 (see osbvideo.js): underline is scan line 9; in the blink phase a
+  // blinking character is dark, and a blinking reverse-video character shows un-reversed; otherwise bit 7 of the
+  // character turns the dots over. With a fault on one of the display's chips the picture is worked out pin by pin.
   renderFrame(px) {
-    if (!this.vidEna) { px.fill(0); return; }
-    const blinkOff = (this.rtc >> 4) & 1, ch = this.chips, vf = this.faulty && ch.slice(2, 8).some(c => c.faulty);
+    if (!this.vidEna && !this.vf) { px.fill(0); return; }
+    if (this.vf) return this.renderFrameF(px);
+    const rate = (this.rtc >> 4) & 1, ch = this.chips, vf = this.faulty && ch.slice(2, 8).some(c => c.faulty);
     for (let y = 0; y < OSB.ROWS * OSB.CELL_H; y++) {
       const row = (y / OSB.CELL_H) | 0, line = y % OSB.CELL_H, base = row * OSB.ROW_STRIDE;
       for (let x = 0; x < OSB.COLS; x++) {
@@ -672,13 +690,13 @@ class Osborne {
         const fg = at & 0x80 ? 2 : 1;
         let bits = vf ? this.chips[at & 0x10 ? 7 : 6].rd((ch & 0x7F) * 16 + line, true) : this.font[(at & 0x10 ? 0x800 : 0) + (ch & 0x7F) * 16 + line];
         if (at & 0x40 && line === 9) bits = 0xFF;            // underline
-        if (at & 0x20 && blinkOff) bits = 0;                  // blink
-        if (ch & 0x80 && !(at & 0x10)) bits ^= 0xFF;          // reverse video
+        if (at & 0x20 && rate) { if (!(ch & 0x80)) bits = 0; }   // blink phase: dark, or un-reversed
+        else if (ch & 0x80) bits ^= 0xFF;                     // reverse video
         const po = y * 640 + x * 8;
         for (let b = 0; b < 8; b++) px[po + b] = bits & (0x80 >> b) ? fg : 0;
       }
     }
   }
 }
-Object.assign(Osborne.prototype, BOARD_FAULTS);
+Object.assign(Osborne.prototype, BOARD_FAULTS, OSB_VIDEO, OSB_IEEE);
 if (typeof module !== 'undefined') module.exports = { Osborne, OSB, OSB_KEYS, OsbChip, OsbP1, OSB_PINOUTS };

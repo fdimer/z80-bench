@@ -311,6 +311,11 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 .serport h3 { margin: 0 0 6px; font-size: 14px; }
 .serstat { font-size: 12.5px; color: var(--muted); margin: 6px 0; min-height: 2.6em; line-height: 1.35; }
 .serstat b { color: var(--ink); font-weight: 600; }
+.ieeetab { border-collapse: collapse; font-size: 12.5px; width: 100%; }
+.ieeetab th { text-align: left; font-weight: 600; padding: 3px 10px 3px 0; white-space: nowrap; }
+.ieeetab td { padding: 3px 10px 3px 0; border-top: 1px solid var(--line); }
+.ieeetab tr.on td:first-of-type { color: var(--accent); font-weight: 600; }
+#pIeee select { font: inherit; }
 .serstat .warn { color: var(--warn); }
 .serout { height: 190px; overflow: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 12.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
 .serin { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
@@ -436,6 +441,24 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
         </div>
         <p class="hint">Wiring from the OCC2 schematic, sheet 12. UC25, a 74S161 dividing by 13, turns the 23.9616 MHz oscillator into 1.8432 MHz for counters 0 and 1 of the 8253; counter 2 runs from the 2MHZ line and its output, SPINDLE CLK, leaves for the disk drives. The gates are tied to +5 V, and the chip has no reset pin: it keeps its settings through a reset. OUT0 (COMM CLK A) is the modem port's clock and OUT1 (COMM CLK B) the printer port's; a count of 96 with the SIO dividing by 16 is 1,200 baud, which is what the ROM sets on both. The modem port's two clocks each pass a 4066 switch: with PB5 (TXC SEL) or PB4 (RXC SEL) of the system PIA high, that clock is the modem's own instead, and as nothing sends one here that half of the port stands still. A device plugged into a port holds its CTS and DCD lines active (and DSR on the modem port); what the port sends appears in the box, and what you type is sent to it at the port's speed. In CP/M, Ctrl-P copies the screen output to the printer port.</p>
       </section>
+      <section class="panel" id="pIeee">
+        <h2>IEEE-488 / parallel port <span class="aside">P3 · the second 6821, UD8 · ports 10h–13h</span></h2>
+        <div class="serrow">
+          <div class="serport">
+            <h3>Plugged in</h3>
+            <label class="inline">Device <select id="ieeeDev" aria-label="What is plugged into the IEEE-488 port"><option value="">Nothing</option><option value="cen">Centronics printer (CEN)</option><option value="ieee">IEEE-488 printer, address 4 (IEEE)</option></select></label>
+            <label class="inline" title="A Centronics printer holds BUSY high; an IEEE-488 printer stops taking data bytes"><input type="checkbox" id="ieeeBusy"> Printer busy (off line)</label>
+            <div class="serstat" id="ieeeStat"></div>
+            <pre class="serout mono" id="ieeeOut" tabindex="0" aria-label="What the printer on the IEEE-488 port has received"></pre>
+            <div class="serin"><button type="button" id="ieeeClr">Clear</button></div>
+          </div>
+          <div class="serport">
+            <h3>Lines on the connector <span class="aside">low is true</span></h3>
+            <table class="ieeetab mono" id="ieeeLines" aria-label="Levels on the IEEE-488 connector"></table>
+          </div>
+        </div>
+        <p class="hint">Wiring from the OCC2 schematic, sheet 14. The PIA works true-high and open-collector gates turn it over: PB0 low lets port A drive DIO1–8 (high to listen), PB2 low drives DAV and EOI from PB5 and PB3 (high to read them), PB1 low drives NRFD and NDAC from PB7 and PB6 (high to read them), PB4 is ATN, CA2 is IFC, CB2 is REN, and SRQ reaches CA1. CP/M's <b>CEN</b> device uses the port for a Centronics printer (DAV is the strobe, NDAC is BUSY) and its <b>IEEE</b> device talks to a listener at address 4. The gates themselves are not drawn as chips.</p>
+      </section>
       <section class="panel" id="pMemChips">
         <h2>Memory and I/O chips <span class="aside" id="mcInfo">live pins · click a pin for its fault menu</span></h2>
         <div class="mcwrap">
@@ -462,6 +485,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
           <button id="osbDumpRam" type="button" title="Both 64K banks of the RAM board as one file: bank 0 (PRI1 low) first, then bank 1">Dump RAM (.bin)</button>
           <button id="osbDumpVram" type="button" title="The video RAM: characters (C000h-CFFFh), then attributes (D000h-DFFFh), then the font RAM">Dump video RAM (.bin)</button>
           <label class="inline"><input type="checkbox" id="osbAlpha" checked> Alpha Lock</label>
+          <label class="inline" title="The audio transducer on PB3 of the system PIA, played while the machine runs at real speed"><input type="checkbox" id="osbSound" checked> Sound <span class="muted" id="osbSpk"></span></label>
           <span class="osbkeys" id="osbKeys"></span>
         </div>
         <div class="row osbbar osbdrives">
@@ -631,6 +655,8 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 <script src="src/i8253.js"></script>
 <script src="src/wd1793.js"></script>
 <script src="src/memchips.js"></script>
+<script src="src/osbvideo.js"></script>
+<script src="src/osbieee.js"></script>
 <script src="src/osborne.js"></script>
 <script>
 (() => {
@@ -1930,7 +1956,7 @@ function renderMachine() {
     fdcText() + `<div class="blk"><div class="hd">Serial</div><div class="kv">8253 04h–07h: ${osb.ctc.c.map((c, i) => `counter ${i} ${c.describe()}`).join(' · ')}<br>${[0, 1].map(ch => { const s = osb.serialInfo(ch); return `${ch ? 'Printer port (B)' : 'Modem port (A)'}: ${s.sync ? 'not set up' : (s.baud ? fmtBaud(s.baud) + ' baud' : 'no clock') + `, ${s.txBits}${s.parity === 'none' ? 'N' : s.parity[0].toUpperCase()}${s.stop}`}`; }).join(' · ')}</div></div>`;
   if (html !== osbSig) { osbSig = html; $('osbState').innerHTML = html; }
 }
-function renderOsb() { drawScreen(); renderMachine(); renderChips(); renderDrives(); if (mcReady) renderMemChips(); }
+function renderOsb() { drawScreen(); renderMachine(); renderChips(); renderDrives(); if (mcReady) renderMemChips(); if (typeof renderSpk === 'function') renderSpk(); if (typeof renderIeee === 'function' && ieeeReady) renderIeee(); }
 // keyboard: physical key positions to the Executive matrix
 const OSB_CODE = { Enter: 'Return', NumpadEnter: 'Return', ShiftLeft: 'Shift', ShiftRight: 'Shift', ControlLeft: 'Ctrl', ControlRight: 'Ctrl',
   Tab: 'Tab', Escape: 'Esc', Space: 'Space', ArrowLeft: 'Left', ArrowRight: 'Right', ArrowUp: 'Up', ArrowDown: 'Down', Backspace: 'Left',
@@ -2041,7 +2067,7 @@ const PIA_PINS = [
 const PIA_AL = new Set(['CS2', 'RESET', 'IRQB', 'IRQA']);
 const PIA_NM = { 'R/W': ['R/', 'W'] };
 const PIA0_TIPS = { PA7: 'PRI8: ROM bank enable', PA6: 'PRI7: video RAM bank enable', PA5: 'PRI6 (bank 6, not fitted)', PA4: 'PRI5 (not fitted)', PA3: 'PRI4 (not fitted)', PA2: 'PRI3 (not fitted)', PA1: 'PRI2 (not fitted)', PA0: 'PRI1: DRAM bank 1 select',
-  PB7: 'Modem /RI (input)', PB6: 'Modem /DSR (input)', PB5: 'TxC select', PB4: 'RxC select', PB3: 'Speaker', PB2: 'Disk select 2', PB1: 'Disk select 1', PB0: 'DDEN*: double density, to the disk controller',
+  PB7: 'Modem /RI (input)', PB6: 'Modem /DSR (input)', PB5: 'TxC select', PB4: 'RxC select', PB3: 'Audio transducer X2, through a 7406 inverter (UF7): high sounds it', PB2: 'Disk select 2', PB1: 'Disk select 1', PB0: 'DDEN*: double density, to the disk controller',
   CA1: 'DMA IRQ (pulled up)', CA2: 'Keyboard strobe', CB1: 'VBLANK from the video timing: the 60 Hz interrupt', CB2: '60/50 Hz select', E: '68 ENABLE: high during I/O cycles', 'R/W': 'IOW*/R: low for writes', CS2: 'Chip select from the 74LS138 (SYS SEL, ports 00h-03h)', CS0: 'Tied to +5 V', CS1: 'Tied to +5 V', IRQA: 'Open drain onto IRQ*, the Z80\'s INT', IRQB: 'Open drain onto IRQ*, the Z80\'s INT' };
 const PIA1_TIPS = { CA1: 'SRQ from the IEEE-488 port (nothing attached)', CB1: 'FDC IRQ: the disk controller\'s INTRQ', CA2: 'IFC to the IEEE-488 port', CB2: 'REN to the IEEE-488 port', E: '68 ENABLE: high during I/O cycles', 'R/W': 'IOW*/R: low for writes', CS2: 'Chip select from the 74LS138 (488 SEL, ports 10h-13h)', CS0: 'Tied to +5 V', CS1: 'Tied to +5 V', IRQA: 'Open drain onto IRQ*, the Z80\'s INT', IRQB: 'Open drain onto IRQ*, the Z80\'s INT' };
 for (let i = 0; i < 8; i++) PIA1_TIPS['PA' + i] = 'IEEE-488 data line DIO' + (i + 1);
@@ -2181,6 +2207,25 @@ osb.onSerial = (ch, v) => {
   serDirty[ch] = true;
 };
 const fmtBaud = b => b >= 100 ? (Math.abs(b - Math.round(b)) < 0.05 ? Math.round(b).toLocaleString('en-AU') : b.toFixed(1)) : b.toFixed(2);
+// ---------- IEEE-488 / parallel port ----------
+let ieeeBuf = '', ieeeCount = 0, ieeeDirty = true, ieeeSig = '', ieeeLinesSig = '';
+osb.onParallel = (v, kind) => { if (kind !== 'data') return; ieeeCount++; ieeeBuf += v === 13 ? '' : v === 10 ? '\n' : v >= 32 && v < 127 ? String.fromCharCode(v) : '·'; if (ieeeBuf.length > 20000) ieeeBuf = ieeeBuf.slice(-16000); ieeeDirty = true; };
+$('ieeeDev').addEventListener('change', e => { osb.ieeePlug(e.target.value || null); render(); });
+$('ieeeBusy').addEventListener('change', e => { osb.ieeeSetBusy(e.target.checked); render(); });
+$('ieeeClr').addEventListener('click', () => { ieeeBuf = ''; ieeeCount = 0; ieeeDirty = true; render(); });
+const IEEE_WHAT = { DAV: 'data valid (the Centronics strobe)', NRFD: 'not ready for data', NDAC: 'not data accepted (Centronics BUSY)', EOI: 'end or identify', ATN: 'attention', SRQ: 'service request', IFC: 'interface clear', REN: 'remote enable' };
+function renderIeee() {
+  const I = osb.ieeeInfo(), hx = v => v.toString(16).toUpperCase().padStart(2, '0');
+  let h = I.dev === 'cen' ? 'A Centronics printer: it takes a byte each time DAV goes low.' : I.dev === 'ieee' ? `An IEEE-488 printer at address 4: ${I.listen ? '<b>listening</b>' : 'not addressed'}.` : 'Nothing plugged in: every line the computer leaves alone is high, so CEN is never ready and IEEE gets no answer.';
+  h += ` · received ${ieeeCount.toLocaleString('en-AU')}`;
+  if (!osb.conn.pia1) h += '<br><span class="warn">The PIA is disconnected from the bus.</span>';
+  if (ieeeSig !== h) { $('ieeeStat').innerHTML = h; ieeeSig = h; }
+  let t = `<tr><th>DIO8–1</th><td>${I.dio.toString(2).padStart(8, '0')}</td><td>${I.talk ? 'computer drives: ' : 'computer listens: '}${hx(I.dio)}h on the wires, ${hx(~I.dio & 0xFF)}h as IEEE data</td></tr>`;
+  for (const k of OSB_IEEE_LINES) { const [lv, who] = I.lines[k]; t += `<tr class="${lv ? '' : 'on'}"><th title="${IEEE_WHAT[k]}">${k}</th><td>${lv ? 'high' : 'low'}</td><td>${lv ? '<span class="muted">' + IEEE_WHAT[k] + '</span>' : IEEE_WHAT[k] + ': true' + (who ? ', held low by the ' + who : '')}</td></tr>`; }
+  if (ieeeLinesSig !== t) { $('ieeeLines').innerHTML = t; ieeeLinesSig = t; }
+  if (ieeeDirty) { const o = $('ieeeOut'); o.textContent = ieeeBuf; o.scrollTop = o.scrollHeight; ieeeDirty = false; }
+  if ($('ieeeDev').value !== (I.dev || '')) $('ieeeDev').value = I.dev || '';
+}
 function renderSerial() {
   const t = osb.ctc, ck = i => i < 2 ? OSB.CK_HZ : OSB.CPU_HZ / 2;
   const info = [0, 1, 2].map(i => `<div>Counter ${i}: ${t.c[i].mode < 0 ? 'not programmed' : `mode ${t.c[i].mode}${t.c[i].bcd ? ', BCD' : ''}, ` + (t.c[i].n ? `count ${t.c[i].n.toLocaleString('en-AU')}` + (t.period(i) ? ` → ${fmtBaud(ck(i) / t.period(i))} Hz` : '') : 'no count loaded')}</div>`).join('');
@@ -2210,6 +2255,33 @@ for (const ch of [0, 1]) {
   $('serClr' + ch).addEventListener('click', () => { serBuf[ch] = ''; serCount[ch] = [0, 0]; serDirty[ch] = true; render(); });
 }
 
+// ---------- sound: the audio transducer on PB3 ----------
+// The machine fills a ring buffer with the speaker line's level as emulated time passes; a script processor plays it.
+// Only at real speed, and browsers only let it start from a click or a key press.
+let osbAudio = null, osbAr = 0, osbLast = 0, osbHp = 0;
+function osbAudioStart() {
+  if (!$('osbSound').checked) return;
+  if (osbAudio) { if (osbAudio.state === 'suspended') osbAudio.resume().catch(() => {}); return; }
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    osbAudio = new AC(); const node = osbAudio.createScriptProcessor(1024, 0, 1);
+    node.onaudioprocess = e => {
+      const out = e.outputBuffer.getChannelData(0), live = running && runRate === 'real' && $('osbSound').checked, rate = osb.audioRate;
+      if (live) osb.audioSync();
+      if (osb.aw - osbAr > rate * 0.2 || osb.aw < osbAr) osbAr = Math.max(0, osb.aw - Math.round(rate * 0.06));
+      for (let i = 0; i < out.length; i++) {
+        if (live && osbAr < osb.aw) osbLast = osb.abuf[osbAr++ & 32767]; else if (!live) { osbLast = 0; osbAr = osb.aw; }
+        osbHp += (osbLast - osbHp) * 0.002; out[i] = Math.max(-1, Math.min(1, (osbLast - osbHp) * 0.5));
+      }
+    };
+    node.connect(osbAudio.destination); osb.audioT = osb.now; osb.audioRate = osbAudio.sampleRate; osbAr = osb.aw;
+  } catch (e) { osbAudio = null; }
+}
+for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, osbAudioStart, { passive: true });
+$('osbSound').onchange = () => { try { localStorage.setItem('osbbench.sound', $('osbSound').checked ? 'on' : 'off'); } catch (e) {} if ($('osbSound').checked) osbAudioStart(); else if (osbAudio) osbAudio.suspend().catch(() => {}); };
+try { if (localStorage.getItem('osbbench.sound') === 'off') $('osbSound').checked = false; } catch (e) {}
+let spkSeen = 0, spkSeenAt = -1e9;
+function renderSpk() { if (osb.spkEdges !== spkSeen) { spkSeen = osb.spkEdges; spkSeenAt = performance.now(); } const on = performance.now() - spkSeenAt < 300; if ($('osbSpk').dataset.on !== String(on)) { $('osbSpk').dataset.on = on; $('osbSpk').textContent = on ? '(sounding)' : ''; } }
 window.osbBench = { osb };      // for the test and screenshot scripts
 
 // ---------- the processor's pins take faults too ----------
@@ -2243,7 +2315,9 @@ const P1_AL = new Set(['ROMDEC', 'VRAMDEC', 'MREQ', 'RFSH', 'CAS', 'RD', 'CAE', 
 const FDC_AL = new Set(['WE', 'CS', 'RE', 'MR', 'TEST', 'WF/VFOE', 'TR00', 'INDEX', 'WPRT', 'DDEN', 'RAWRD']);
 const MC_P1 = osb.chips.indexOf(osb.p1);
 let mcSel = 0, mcEls = {}, mcPrevAcc = new Uint32Array(11), mcTileSig = '';
-const mcAccIndex = i => i === MC_FDC ? 10 : i < 8 ? i : 8 + (osb.chips[i].bank || 0);
+const mcAccIndex = i => osb.chips[i].vid ? 15 : i === MC_FDC ? 10 : i < 8 ? i : 8 + (osb.chips[i].bank || 0);
+const MC_VID = osb.chips.indexOf(osb.vidChips[0]), VID_SHORT = { UA9: 'char latch', UA6: 'attr latch', UC13: 'font address', UA13: 'shift register', UE19: 'reverse, blank', UE23: 'underline', UC19: 'OR gates', UE4: 'blink', UE21: 'AND gates', UF16: 'reverse XOR', UF15: 'blanking', UE22: 'output', UE13: 'clock counter', UF13: 'clock buffer' };
+let vidRec = null, vidRecAt = -1;
 // the display circuit's own address: the character cell under the beam
 function mcBeam() { const b = osb.beam(), row = Math.min(25, Math.floor(b.line / OSB.CELL_H)), col = Math.min(127, Math.floor(b.dot / 8)); return { va: row * OSB.ROW_STRIDE + col, scan: b.line % OSB.CELL_H, on: osb.vidEna && b.line < OSB.ROWS * OSB.CELL_H && col < OSB.COLS }; }
 // what the bus is doing this clock, and which memory device the address decoding selects
@@ -2320,16 +2394,25 @@ function mcNet(c, i, name, B, bm) {
 }
 function mcPinValue(c, i, name, B, bm, kind) {
   if (kind === 'p') return 'p'; if (kind === 'g') return 'g'; if (kind === 'c') return 'z';
+  if (c.vid) return name in c.f ? c.f[name] : vidPin(c, name, B);
   return name in c.f ? c.f[name] : mcNet(c, i, name, B, bm);
+}
+// the display's chips: every level worked out at the dot the beam is on (see osbvideo.js)
+function vidPin(c, name, B) {
+  if (vidRecAt !== osb.now || !vidRec) { const b = osb.beam(), row = Math.min(25, Math.floor(b.line / OSB.CELL_H)), col = Math.min(127, Math.floor(b.dot / 8)); vidRec = osb.vidProbe(row * OSB.ROW_STRIDE + col, b.line % OSB.CELL_H, b.dot & 7, b.line < OSB.ROWS * OSB.CELL_H && col < OSB.COLS); vidRecAt = osb.now; }
+  if (c.id === 'UF13') { const sel = ioSel(B.T, 6) && B.T.rd === 0, m = /^([12])Y([1-4])$/.exec(name);
+    if (/^[12]G$/.test(name)) return sel ? 0 : 1;
+    if (m) { const g = c.f[m[1] + 'G']; return (g === undefined ? !sel : g !== 0) ? 'z' : vidRec['UF13.' + m[1] + 'A' + m[2]]; } }
+  const v = vidRec[c.id + '.' + name]; return v === undefined ? 'z' : v;
 }
 // a DIP of any size, drawn the same way as the 40-pin chips
 function mcDraw() {
   const c = osb.chips[mcSel], list = OSB_PINOUTS[c.part], half = list.length / 2, s = $('mcChip');
-  const top = 26, pitch = half > 20 ? 20 : 24, bx = 128, bw = 124, bh = half * pitch + 12, AL = c.part === 'P1' ? P1_AL : c.part === 'FD1793' ? FDC_AL : MC_AL;
+  const top = 26, pitch = half > 20 ? 20 : 24, bx = 128, bw = 124, bh = half * pitch + 12, AL = c.vid ? OSB_VID_AL : c.part === 'P1' ? P1_AL : c.part === 'FD1793' ? FDC_AL : MC_AL;
   s.innerHTML = ''; s.setAttribute('viewBox', `0 0 380 ${bh + 34}`); mcEls = {};
   svg('rect', { class: 'body-rect', x: bx, y: top - 6, width: bw, height: bh, rx: 5 }, s);
   svg('path', { d: `M ${bx + bw / 2 - 12} ${top - 6} a 12 12 0 0 0 24 0`, fill: 'var(--bg)' }, s);
-  const t1 = svg('text', { class: 'chiptitle', x: bx + bw / 2, y: top + bh / 2 - 8, 'text-anchor': 'middle', 'font-size': 24 }, s); t1.textContent = c.part;
+  const t1 = svg('text', { class: 'chiptitle', x: bx + bw / 2, y: top + bh / 2 - 8, 'text-anchor': 'middle', 'font-size': c.vid ? 20 : 24 }, s); t1.textContent = c.ttl || c.part;
   const t2 = svg('text', { class: 'chipsub', x: bx + bw / 2, y: top + bh / 2 + 12, 'text-anchor': 'middle' }, s); t2.textContent = c.part === 'P1' ? 'RD1140' : c.id;
   list.forEach(([n, name, kind], k) => {
     const left = k < half, idx = left ? k : list.length - 1 - k, y = top + idx * pitch + 6, sx = left ? bx - 30 : bx + bw + 4;
@@ -2339,7 +2422,7 @@ function mcDraw() {
     const sv = svg('text', { class: 'sv', x: sx + 13, y: y + 0.5 }, g);
     const num = svg('text', { class: 'num', x: left ? bx + 7 : bx + bw - 7, y, 'text-anchor': left ? 'start' : 'end' }, g); num.textContent = n;
     const nm = svg('text', { class: 'nm', x: left ? sx - 8 : sx + 34, y, 'text-anchor': left ? 'end' : 'start' }, g);
-    if (AL.has(name)) { const ov = svg('tspan', { class: 'ov' }, nm); ov.textContent = name; } else nm.textContent = name;
+    if (AL.has(name)) { const ov = svg('tspan', { class: 'ov' }, nm); ov.textContent = name.replace(/\*$/, ''); } else nm.textContent = name;
     const title = svg('title', {}, g); title.textContent = kind === 'i' ? `${c.id} pin ${n}, ${name}: click for its fault menu` + (c.part === 'P1' ? ' (a fault here is on the RAM board\'s side)' : '') : `${c.id} pin ${n}, ${name}`;
     if (kind === 'i') {
       g.setAttribute('tabindex', '0'); g.setAttribute('role', 'button');
@@ -2348,7 +2431,7 @@ function mcDraw() {
     }
     mcEls[n] = { g, sv, prev: null };
   });
-  $('mcCap').innerHTML = `<b>${esc(c.id)} · ${esc(c.part === 'P1' ? '72-way connector' : c.part)}</b><br>${esc(c.what)}<br>${esc(c.range)}`;
+  $('mcCap').innerHTML = `<b>${esc(c.id)} · ${esc(c.part === 'P1' ? '72-way connector' : c.ttl || c.part)}</b><br>${esc(c.what)}<br>${esc(c.range)}`;
 }
 // The fault menu of a pin. A pin on a shared line gets a tick box, "disconnected from the line (this pin only)":
 // without the tick the level buttons hold the whole line (every pin on it, on every chip); with it they set what
@@ -2389,11 +2472,11 @@ function mcMenu(name, ev, ci, host) {
   const b0 = el.querySelector('input, button'); if (b0) b0.focus();
 }
 function mcTiles() {
-  const tile = (c, i) => { const n = Object.keys(c.f).length; return `<button type="button" class="mctile${i === mcSel ? ' sel' : ''}${n ? ' fault' : ''}" data-i="${i}" title="${esc(c.id)}: ${esc(c.part)}, ${esc(c.what)}. ${esc(c.range)}."><i class="dot"></i><b>${esc(c.id)}</b><span>${esc(i === MC_P1 ? '72-way connector' : i === MC_FDC ? 'FD1793 · disks' : c.dram ? 'M3764 · D' + c.bit : c.part + ' · ' + (i === 0 ? 'ROM' : i === 1 ? 'scratch' : i < 4 ? 'chars' : i < 6 ? 'attrs' : 'font'))}</span>${n ? `<span class="nf">${n} fault${n === 1 ? '' : 's'}</span>` : ''}</button>`; };
+  const tile = (c, i) => { const n = Object.keys(c.f).length; return `<button type="button" class="mctile${i === mcSel ? ' sel' : ''}${n ? ' fault' : ''}" data-i="${i}" title="${esc(c.id)}: ${esc(c.ttl || c.part)}, ${esc(c.what)}. ${esc(c.range)}."><i class="dot"></i><b>${esc(c.id)}</b><span>${esc(c.vid ? c.ttl + ' · ' + VID_SHORT[c.id] : i === MC_P1 ? '72-way connector' : i === MC_FDC ? 'FD1793 · disks' : c.dram ? 'M3764 · D' + c.bit : c.part + ' · ' + (i === 0 ? 'ROM' : i === 1 ? 'scratch' : i < 4 ? 'chars' : i < 6 ? 'attrs' : 'font'))}</span>${n ? `<span class="nf">${n} fault${n === 1 ? '' : 's'}</span>` : ''}</button>`; };
   const ch = osb.chips, grp = (title, from, order) => `<div><h3>${title}</h3><div class="grp">${order.map(k => tile(ch[from + k], from + k)).join('')}</div></div>`;
   const sig = mcSel + '|' + ch.map(c => Object.keys(c.f).length).join('');
   if (sig === mcTileSig) return; mcTileSig = sig;
-  $('mcTiles').innerHTML = grp('Main logic board', 0, [0, 1, 2, 3, 4, 5, 6, 7]) + grp('RAM board · bank 0 (PRI1 low), and F000h–FFFFh always', 8, [0, 1, 2, 3, 4, 5, 6, 7]) + grp('RAM board · bank 1 (PRI1 high)', 16, [0, 1, 2, 3, 4, 5, 6, 7]) + grp('RAM board · connector P1', MC_P1, [0]) + grp('Disk controller', MC_FDC, [0]);
+  $('mcTiles').innerHTML = grp('Main logic board', 0, [0, 1, 2, 3, 4, 5, 6, 7]) + grp('RAM board · bank 0 (PRI1 low), and F000h–FFFFh always', 8, [0, 1, 2, 3, 4, 5, 6, 7]) + grp('RAM board · bank 1 (PRI1 high)', 16, [0, 1, 2, 3, 4, 5, 6, 7]) + grp('RAM board · connector P1', MC_P1, [0]) + grp('Disk controller', MC_FDC, [0]) + grp('Display circuit · from the video RAM to the video line (pins shown at the dot the beam is on)', MC_VID, osb.vidChips.map((c, k) => k));
 }
 $('mcTiles').addEventListener('click', e => { const b = e.target.closest('[data-i]'); if (!b) return; mcSel = +b.dataset.i; closePinPop(); mcDraw(); render(); });
 $('mcClear').onclick = () => { osb.clearChip(osb.chips[mcSel].id); disDirty = true; render(); };
@@ -2420,7 +2503,7 @@ function renderMemChips() {
   $('mcInfo').textContent = total ? `${total} fault${total === 1 ? '' : 's'} set` : 'live pins · click a pin for its fault menu';
 }
 mcDraw();
-var mcReady = true;      // (var: renderOsb can run before this point)
+var mcReady = true, ieeeReady = true;      // (var: renderOsb can run before this point)
 
 // ---------- collapsible side panels ----------
 for (const sec of document.querySelectorAll('.side .panel')) {
