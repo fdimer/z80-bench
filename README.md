@@ -49,6 +49,7 @@ To get a single self-contained file instead, run `python build.py`, which writes
 ## Verification
 
 - **zexdoc**: all 67 groups pass, so documented flags are correct.
+- **SingleStepTests** (`tests/singlestep-run.js`, data from github.com/SingleStepTests/z80, not included): all 1,604 instruction files pass, 1,000 cases each, comparing every register, memory, port writes and the length in clock periods. That covers the undocumented instructions and flags, including bits 3 and 5 after `BIT n,(HL)`, `SCF`, `CCF` and the block instructions, for which the core keeps the processor's two hidden registers, WZ and Q.
 - **T-states**: 49 representative instructions and interrupt responses match the Zilog datasheet.
 - **Assembler**: all 1,136 instruction forms assemble to the expected bytes.
 
@@ -56,7 +57,7 @@ To get a single self-contained file instead, run `python build.py`, which writes
 
 - During clock stepping, registers and memory update together at the end of each instruction, not partway through it.
 - In IM 0, the interrupting device can only supply an RST opcode.
-- Undocumented flag bits 3 and 5 are approximate for BIT n,(HL) and the block I/O instructions.
+- Nothing known in the processor itself: see SingleStepTests below.
 - Peripherals (memory-mapped devices, UART, PIO, etc.) are planned next.
 
 ## Running the tests
