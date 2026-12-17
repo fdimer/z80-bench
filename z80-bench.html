@@ -392,6 +392,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
           <span class="osbkeys mono" id="mxKeysDown"></span>
         </div>
         <div class="row">
+          <label class="inline" for="mxCartSlot" title="The HB-55P and HB-75P have two cartridge slots: primary slot 1 (the top one) and primary slot 3">Slot <select id="mxCartSlot"><option value="1">1</option><option value="3">3</option></select></label>
           <button id="mxCartIn" type="button">Insert cartridge…</button><input type="file" id="mxCartFile" hidden>
           <span class="mono tapeinfo" id="mxCartInfo">No cartridge</span>
           <label class="inline" for="mxMapper">Mapper <select id="mxMapper"><option value="auto">Automatic</option><option value="plain">Plain ROM</option><option value="konami">Konami</option><option value="scc">Konami SCC</option><option value="ascii8">ASCII 8K</option><option value="ascii16">ASCII 16K</option></select></label>
@@ -1727,7 +1728,7 @@ function masterReset() {
   for (const k of Object.keys(pins)) pins[k] = 1;
   cpu.nmiPending = false;
   for (const a of [msx.bios, msx.fw, msx.ram, msx.vram, msx.keys, mem]) a.fill(0);
-  msx.hasBios = msx.hasFw = false; msx.carts[1] = null; mxCartName = '';
+  msx.hasBios = msx.hasFw = false; msx.carts[1] = msx.carts[3] = null; mxCartNames = {};
   try { localStorage.removeItem(MX_ROM_KEYS.bios); localStorage.removeItem(MX_ROM_KEYS.fw); } catch (e) {}
   msx.tape = null; msx.tapePos = 0; msx.rec = []; msx.deck = null; msx.recS = null; mxTapeName = ''; mxTapeShow(); mxHeld.clear(); mxLatched.clear(); mxQueue.length = 0; mxWant.clear(); mxShow(); mxCartShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = '';
   resetCPU();
@@ -1747,7 +1748,7 @@ dbgFields();
 const mscr = $('mxScreen'), mctx = mscr.getContext('2d'), mimg = mctx.createImageData(MSX.FW, MSX.FH);
 const MX_PAL32 = (() => { const u = new Uint32Array(16), b = new Uint8Array(u.buffer); MSX.PALETTE.forEach((c, i) => { b[i * 4] = c[0]; b[i * 4 + 1] = c[1]; b[i * 4 + 2] = c[2]; b[i * 4 + 3] = 255; }); return u; })();
 const mimg32 = new Uint32Array(mimg.data.buffer);
-let mxCartName = '';
+let mxCartNames = {};      // file names by slot
 const mxOn = () => msx.hasBios;
 function drawMx() {
   const src = msx.front;
@@ -1763,14 +1764,14 @@ const mxNote = p => { if (!p) return 'off'; const n = Math.round(12 * Math.log2(
 let mxSig = '';
 function renderMxState() {
   const keys = []; MSX_KEYS.forEach((row, r) => row.forEach((k, i) => { if (msx.keys[r] & (1 << i)) keys.push(k); }));
-  const r = msx.vreg, T = msx.tables(), st = msx.vstat, g = msx.psg, c = msx.ppiC, cart = msx.carts[1];
+  const r = msx.vreg, T = msx.tables(), st = msx.vstat, g = msx.psg, c = msx.ppiC, cart = msx.carts[1], cart3 = msx.carts[3], cartTxt = (c, n) => c ? esc(n || '') + ' · ' + c.len / 1024 + 'K ' + MSX_MAPPERS[c.type] + (c.type === 'plain' ? ' at ' + h4(c.base) + 'h' : ' · segments ' + c.bank.map(h2).join(' ')) : 'none';
   const pages = [0, 1, 2, 3].map(p => { const s = msx.slotOf(p), d = msx.device(s, p << 14) || (p === 3 && msx.device(s, 0xFFFF)) || null; return `<br>${h4(p << 14)}h–${h4((p << 14) + 0x3FFF)}h → slot <b>${s}</b> ${d ? MX_DEV[d] : '<span class="none">nothing (reads FFh)</span>'}`; }).join('');
   const tone = ch => { const p = g[ch * 2] | (g[ch * 2 + 1] & 15) << 8, on = !(g[7] & (1 << ch)), nz = !(g[7] & (8 << ch)), v = g[8 + ch]; return `${'ABC'[ch]} <b>${on ? (p ? Math.round(111861 / p) + ' Hz ' + mxNote(p) : 'period 0') : 'tone off'}</b>${nz ? ' +noise' : ''} vol <b>${v & 16 ? 'env' : v & 15}</b>`; };
   const html = `<div class="blk"><div class="hd">Slots · PPI port A = ${h2(msx.ppiA)}h</div><div class="kv">${pages.slice(4)}</div></div>
     <div class="blk"><div class="hd">Video processor (TMS9929A)</div><div class="kv">Mode <b>${MSX.MODE_NAMES[T.mode]}</b> · display <b>${r[1] & 0x40 ? 'on' : 'blanked'}</b> · frame interrupt <b>${r[1] & 0x20 ? 'enabled' : 'off'}</b><br>R0–R7 <b>${[...r].map(h2).join(' ')}</b> · status <b>${h2(st)}</b>${st & 0x80 ? ' frame' : ''}${st & 0x40 ? ' 5th-sprite' : ''}${st & 0x20 ? ' collision' : ''} · /INT <b>${msx.intOut() ? 'low' : 'high'}</b><br>Video RAM pointer <b>${h4(msx.vaddr)}h</b>${msx.vlatch >= 0 ? ' · first control byte waiting' : ''} · line <b>${msx.line}</b><br>Name table <b>${h4(T.name)}h</b> · patterns <b>${h4(T.pattern)}h</b>${T.colourLen ? ' · colours <b>' + h4(T.colour) + 'h</b>' : ''}${T.mode === 'text' ? '' : '<br>Sprite attributes <b>' + h4(T.sprAttr) + 'h</b> · sprite patterns <b>' + h4(T.sprPattern) + 'h</b> · <b>' + (r[1] & 2 ? '16×16' : '8×8') + (r[1] & 1 ? ' magnified' : '') + '</b>'}<br>Text colour <b>${MSX.COLOUR_NAMES[r[7] >> 4]}</b> · backdrop <b>${MSX.COLOUR_NAMES[r[7] & 15]}</b></div></div>
     <div class="blk"><div class="hd">PPI port C = ${h2(c)}h</div><div class="kv">Keyboard row <b>${c & 15}</b> · cassette motor <b>${c & 0x10 ? 'off' : 'on'}</b> · cassette out <b>${(c >> 5) & 1}</b> · CAPS lamp <b>${c & 0x40 ? 'off' : 'on'}</b> · key click <b>${(c >> 7) & 1}</b><br>Keys down <b>${keys.join(' ') || 'none'}</b></div></div>
     <div class="blk"><div class="hd">Sound generator (AY-3-8910)</div><div class="kv">${tone(0)}<br>${tone(1)}<br>${tone(2)}<br>Noise period <b>${g[6] & 31}</b> · envelope period <b>${g[11] | g[12] << 8}</b> shape <b>${g[13] & 15}</b> · selected register <b>${msx.psgAddr}</b></div></div>
-    <div class="blk"><div class="hd">Machine</div><div class="kv">Sony <b>${msx.machine === 'hb75p' ? 'HB-75P' : 'HB-55P'}</b> · RAM <b>${msx.ramSize / 1024}K</b> in slot ${msx.ramSlot} · interrupts taken <b>${msx.ints}</b><br>Cartridge (slot 1) <b>${cart ? esc(mxCartName) + ' · ' + cart.len / 1024 + 'K ' + MSX_MAPPERS[cart.type] + (cart.type === 'plain' ? ' at ' + h4(cart.base) + 'h' : ' · segments ' + cart.bank.map(h2).join(' ')) : 'none'}</b></div></div>`;
+    <div class="blk"><div class="hd">Machine</div><div class="kv">Sony <b>${msx.machine === 'hb75p' ? 'HB-75P' : 'HB-55P'}</b> · RAM <b>${msx.ramSize / 1024}K</b> in slot ${msx.ramSlot} · interrupts taken <b>${msx.ints}</b><br>Cartridge slot 1 <b>${cartTxt(cart, mxCartNames[1])}</b> · slot 3 <b>${cartTxt(cart3, mxCartNames[3])}</b></div></div>`;
   if (html !== mxSig) { mxSig = html; $('mxState').innerHTML = html; }
 }
 function renderMx() { drawMx(); renderMxState(); mxTapeShow(); }
@@ -1858,7 +1859,13 @@ function mxUseRom(bytes, saved) {   // 32,768 bytes without a cartridge header: 
   } else { msg.className = 'msg err'; msg.textContent = `That file is ${bytes.length.toLocaleString('en-AU')} bytes${ab ? ' and has a cartridge header' : ''}: the BIOS is 32,768 bytes and the Sony firmware 16,384. For game and program ROMs use Insert cartridge.`; return false; }
   disDirty = true; return true;
 }
-function mxCartShow() { const c = msx.carts[1]; $('mxCartInfo').textContent = c ? `Cartridge: ${mxCartName} (${c.len / 1024}K, ${MSX_MAPPERS[c.type]})` : 'No cartridge'; $('mxCartOut').hidden = !c; $('mxMapper').value = c ? c.type : 'auto'; }
+const mxSlot = () => +$('mxCartSlot').value;
+function mxCartShow() {
+  const one = k => { const c = msx.carts[k]; return c ? `slot ${k}: ${mxCartNames[k]} (${c.len / 1024}K, ${MSX_MAPPERS[c.type]})` : ''; }, both = [one(1), one(3)].filter(Boolean);
+  const c = msx.carts[mxSlot()]; $('mxCartInfo').textContent = both.length ? 'Cartridges: ' + both.join(' · ') : 'No cartridge';
+  $('mxCartOut').hidden = !c; $('mxCartOut').textContent = `Remove from slot ${mxSlot()}`; $('mxMapper').value = c ? c.type : 'auto';
+}
+$('mxCartSlot').onchange = () => mxCartShow();
 function mxSetMachine(m, quiet) {
   msx.setMachine(m); $('mxMachine').value = m; disDirty = true;
   try { localStorage.setItem(MX_MACHINE_KEY, m); } catch (e) {}
@@ -1882,15 +1889,15 @@ $('mxCartFile').onchange = () => {
   f.arrayBuffer().then(buf => {
     const bytes = new Uint8Array(buf), msg = $('mxMsg');
     if (bytes.length < 0x2000 || bytes.length > 0x400000) { msg.className = 'msg err'; msg.textContent = `${f.name} is ${bytes.length.toLocaleString('en-AU')} bytes: cartridge ROMs are 8 KB to 4 MB.`; return; }
-    const c = new MSXCart(bytes); msx.carts[1] = c; mxCartName = f.name; mxCartShow();
+    const k = mxSlot(), c = new MSXCart(bytes); msx.carts[k] = c; mxCartNames[k] = f.name; mxCartShow();
     const hdr = c.type !== 'plain' || (bytes[c.base === 0 ? 0x4000 : 0] === 0x41 && bytes[(c.base === 0 ? 0x4000 : 0) + 1] === 0x42);
-    msg.className = hdr ? 'msg ok' : 'msg'; msg.textContent = `${f.name} inserted in slot 1: ${c.len / 1024}K, ${c.type === 'plain' ? 'plain ROM at ' + h4(c.base) + 'h' : MSX_MAPPERS[c.type] + ' mapper (guessed from the code; change it beside the cartridge name if the program misbehaves)'}.${hdr ? '' : ' It has no "AB" cartridge header, so the BIOS will not start it by itself.'}${mxOn() ? ' The machine has been restarted.' : ''}`;
+    msg.className = hdr ? 'msg ok' : 'msg'; msg.textContent = `${f.name} inserted in slot ${k}: ${c.len / 1024}K, ${c.type === 'plain' ? 'plain ROM at ' + h4(c.base) + 'h' : MSX_MAPPERS[c.type] + ' mapper (guessed from the code; change it beside the cartridge name if the program misbehaves)'}.${hdr ? '' : ' It has no "AB" cartridge header, so the BIOS will not start it by itself.'}${mxOn() ? ' The machine has been restarted.' : ''}`;
     if (mxOn()) mxPowerOn(); else render();
   });
 };
-$('mxCartOut').onclick = () => { msx.carts[1] = null; mxCartName = ''; mxCartShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = 'Cartridge removed.'; if (mxOn()) mxPowerOn(); else render(); };
-$('mxMapper').onchange = () => { const c = msx.carts[1], v = $('mxMapper').value; if (!c) { $('mxMapper').value = 'auto'; return; }
-  const n = new MSXCart(c.rom, v === 'auto' ? undefined : v); msx.carts[1] = n; mxCartShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = `Cartridge mapper set to ${MSX_MAPPERS[n.type]}.`; if (mxOn()) mxPowerOn(); else render(); };
+$('mxCartOut').onclick = () => { const k = mxSlot(); msx.carts[k] = null; delete mxCartNames[k]; mxCartShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = `Cartridge removed from slot ${k}.`; if (mxOn()) mxPowerOn(); else render(); };
+$('mxMapper').onchange = () => { const k = mxSlot(), c = msx.carts[k], v = $('mxMapper').value; if (!c) { $('mxMapper').value = 'auto'; return; }
+  const n = new MSXCart(c.rom, v === 'auto' ? undefined : v); msx.carts[k] = n; mxCartShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = `Cartridge mapper set to ${MSX_MAPPERS[n.type]}.`; if (mxOn()) mxPowerOn(); else render(); };
 // ---------- memory bitmap: every bit as a pixel, tinted by region ----------
 // Each byte is a row of 8 pixels (bit 7 on the left); each strip is one 256-byte page, top to bottom; a band holds
 // up to 32 pages (8K). The background of every byte is tinted by the region it belongs to (MM.regions, by address,
@@ -1977,9 +1984,9 @@ const MM = {
     const out = [], live = (slot, a) => msx.slotOf(a >> 14) === slot;
     for (let a = 0; a < 0x8000; a += 0x2000) out.push({ label: `BIOS + BASIC ROM ${h4(a)}h-${h4(a + 0x1FFF)}h (slot 0)${msx.hasBios ? '' : ' (not loaded)'}`, base: a, bytes: 0x2000, read: x => msx.bios[x], cpu: live(0, a) });
     if (msx.hasFw && msx.fwOn) for (let a = 0x8000; a < 0xC000; a += 0x2000) out.push({ label: `Firmware ROM ${h4(a)}h-${h4(a + 0x1FFF)}h (slot 0)`, base: a, bytes: 0x2000, read: x => msx.fw[x - 0x8000], cpu: live(0, a) });
-    const c = msx.carts[1];
-    if (c && c.type === 'plain') for (let o = 0; o < c.len; o += 0x2000) { const a = c.base + o, n = Math.min(0x2000, c.len - o); out.push({ label: `Cartridge ${h4(a)}h-${h4(a + n - 1)}h (slot 1)`, base: a, bytes: n, read: x => c.rom[x - c.base], cpu: live(1, a) }); }
-    else if (c) for (let i = 0; i < 4; i++) { const a = 0x4000 + i * 0x2000; out.push({ label: `Cartridge ${h4(a)}h-${h4(a + 0x1FFF)}h (slot 1, segment ${h2(c.bank[i])}h of ${c.len / 0x2000})`, base: a, bytes: 0x2000, read: x => c.read(x), cpu: live(1, a) }); }
+    for (const k of [1, 3]) { const c = msx.carts[k];
+    if (c && c.type === 'plain') for (let o = 0; o < c.len; o += 0x2000) { const a = c.base + o, n = Math.min(0x2000, c.len - o); out.push({ label: `Cartridge ${h4(a)}h-${h4(a + n - 1)}h (slot ${k})`, base: a, bytes: n, read: x => c.rom[x - c.base], cpu: live(k, a) }); }
+    else if (c) for (let i = 0; i < 4; i++) { const a = 0x4000 + i * 0x2000; out.push({ label: `Cartridge ${h4(a)}h-${h4(a + 0x1FFF)}h (slot ${k}, segment ${h2(c.bank[i])}h of ${c.len / 0x2000})`, base: a, bytes: 0x2000, read: x => c.read(x), cpu: live(k, a) }); } }
     for (let a = msx.ramBase; a < 0x10000; a += 0x2000) out.push({ label: `RAM ${h4(a)}h-${h4(a + 0x1FFF)}h (slot ${msx.ramSlot})`, base: a, bytes: 0x2000, read: x => msx.ram[x], cpu: live(msx.ramSlot, a) });
     for (let a = 0; a < 0x4000; a += 0x2000) out.push({ label: `Video RAM ${h4(a)}h-${h4(a + 0x1FFF)}h (inside the video processor)`, base: a, bytes: 0x2000, read: x => msx.vram[x], cpu: false, space: 'v' });
     return out;

@@ -135,4 +135,9 @@ ok(m.rec.length === 9 && m.rec[8] === 0x77, 'TAPOON and TAPOUT record a block');
   // the motor: the tape moves only while PC4 is low
   q.reset(); q.tapePos = 0; q.tapePlay(); q.t = 1000; q.deckSync(); const a = q.deck.tau; q.output(0xAA, 0x10); q.t = 5000; q.deckSync(); const b = q.deck.tau; q.output(0xAA, 0x00); q.t = 6000; q.deckSync();
   ok(a === 1000 && b === 1000 && q.deck.tau === 2000, 'the tape stands still while the motor relay is off'); }
+// two cartridges at once: slot 1 and slot 3, each seen when its slot is selected for page 1
+{ const q = new ctx.MSXMachine(); q.reset(); const A = new Uint8Array(0x4000).fill(0x11), B = new Uint8Array(0x4000).fill(0x33); A[0] = B[0] = 0x41; A[1] = B[1] = 0x42;
+  q.carts[1] = new ctx.MSXCart(A, 'plain'); q.carts[3] = new ctx.MSXCart(B, 'plain');
+  q.output(0xA8, 0x04); const a = q.read(0x4010); q.output(0xA8, 0x0C); const b = q.read(0x4010); q.output(0xA8, 0x08); const c = q.read(0x4010);
+  ok(a === 0x11 && b === 0x33 && c === 0xFF, 'slot 1 and slot 3 each answer for their own cartridge, and slot 2 (empty on the HB-55P) reads FFh'); }
 console.log(fails ? fails + ' FAILED' : 'all passed'); process.exit(fails ? 1 : 0);
