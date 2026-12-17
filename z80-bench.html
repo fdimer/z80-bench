@@ -401,6 +401,8 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
           <button id="mxTapeIn" type="button">Insert tape…</button><input type="file" id="mxTapeFile" hidden>
           <span class="mono tapeinfo" id="mxTapeInfo">No tape</span>
           <button id="mxTapeRew" type="button" hidden>Rewind</button>
+          <label class="inline" title="Off: the BIOS tape routines are intercepted and loading and saving are done in no time. On: they run, and the bytes travel as 1,200 baud tones on the cassette pins, at the machine's speed"><input type="checkbox" id="mxTapeReal"> Real tape signal</label>
+          <button id="mxTapePlay" type="button" hidden>Play</button>
           <button id="mxTapeSave" type="button" hidden>Save recording (.cas)</button>
         </div>
         <div class="row">
@@ -410,7 +412,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
         </div>
         <div class="msg" id="mxMsg"></div>
         <div class="mxkb" id="mxKb" aria-label="Keyboard"></div>
-        <p class="hint" id="mxHint">Click the picture and type: the PC keyboard is mapped by key position to the MSX international layout. F1–F5 are the function keys, F8 (or End) is STOP, F7 is SELECT, left Alt is GRAPH and right Alt is CODE; CTRL+STOP breaks into a running BASIC program. On the keyboard above, SHIFT, CTRL, GRAPH and CODE stay down for the next key. Load ROM takes the 32 KB BIOS (hb-55p_basicbios1.rom) and, if you want Sony's built-in Personal Data Bank, the 16 KB firmware (hb-55p_firmware.rom); you can pick both files at once. Untick Built-in software to start in MSX BASIC. Cartridge ROMs go in slot 1; plain ROMs and the four common mega-ROM mappers are supported. Listing gives the system variables, the BASIC program as text, the screen and hex dumps. Cassette: insert a .cas tape file and type the command shown (CLOAD for BASIC programs, BLOAD"CAS:",R for machine code, RUN"CAS:" for ASCII files); loading is instant and the tape moves on to the next file each time. CSAVE, BSAVE and SAVE"CAS:" record to a new tape that Save recording downloads as a .cas file. Many tape programs need more than 16K: choose the HB-75P for those. Sound plays while the machine runs in real time (it starts with your first click or key press, as browsers require); the sound chip's registers are also shown in the MSX hardware panel. The ROMs are not included; your browser keeps the BIOS and firmware once loaded.</p>
+        <p class="hint" id="mxHint">Click the picture and type: the PC keyboard is mapped by key position to the MSX international layout. F1–F5 are the function keys, F8 (or End) is STOP, F7 is SELECT, left Alt is GRAPH and right Alt is CODE; CTRL+STOP breaks into a running BASIC program. On the keyboard above, SHIFT, CTRL, GRAPH and CODE stay down for the next key. Load ROM takes the 32 KB BIOS (hb-55p_basicbios1.rom) and, if you want Sony's built-in Personal Data Bank, the 16 KB firmware (hb-55p_firmware.rom); you can pick both files at once. Untick Built-in software to start in MSX BASIC. Cartridge ROMs go in slot 1; plain ROMs and the four common mega-ROM mappers are supported. Listing gives the system variables, the BASIC program as text, the screen and hex dumps. Cassette: insert a .cas tape file and type the command shown (CLOAD for BASIC programs, BLOAD"CAS:",R for machine code, RUN"CAS:" for ASCII files); loading is instant and the tape moves on to the next file each time. CSAVE, BSAVE and SAVE"CAS:" record to a new tape that Save recording downloads as a .cas file. Tick Real tape signal to run the BIOS's own tape routines instead: press Play after giving the load command, and the bytes arrive as 1,200 baud tones on the sound chip's IOA7 pin while the computer holds the motor on; saving is decoded from the cassette output, PC5 of the PPI. That takes as long as on the real machine, less at Full speed. Many tape programs need more than 16K: choose the HB-75P for those. Sound plays while the machine runs in real time (it starts with your first click or key press, as browsers require); the sound chip's registers are also shown in the MSX hardware panel. The ROMs are not included; your browser keeps the BIOS and firmware once loaded.</p>
       </section>
       <section class="panel" id="pMemChips">
         <h2>Memory and I/O chips <span class="aside" id="mcInfo">live pins · click a pin for its fault menu</span></h2>
@@ -1727,7 +1729,7 @@ function masterReset() {
   for (const a of [msx.bios, msx.fw, msx.ram, msx.vram, msx.keys, mem]) a.fill(0);
   msx.hasBios = msx.hasFw = false; msx.carts[1] = null; mxCartName = '';
   try { localStorage.removeItem(MX_ROM_KEYS.bios); localStorage.removeItem(MX_ROM_KEYS.fw); } catch (e) {}
-  msx.tape = null; msx.tapePos = 0; msx.rec = []; mxTapeName = ''; mxTapeShow(); mxHeld.clear(); mxLatched.clear(); mxQueue.length = 0; mxWant.clear(); mxShow(); mxCartShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = '';
+  msx.tape = null; msx.tapePos = 0; msx.rec = []; msx.deck = null; msx.recS = null; mxTapeName = ''; mxTapeShow(); mxHeld.clear(); mxLatched.clear(); mxQueue.length = 0; mxWant.clear(); mxShow(); mxCartShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = '';
   resetCPU();
   if (typeof disDirty !== 'undefined') disDirty = true;
   setStatus('Master reset: BIOS and firmware ROMs forgotten (load them again to switch on), RAM and video RAM cleared, cartridge and tape removed; all breakpoints and stops removed; input pins released');
@@ -2038,14 +2040,20 @@ let mxTapeName = '', mxTapeSig = '';
 const MX_TAPE_CMD = { basic: () => 'CLOAD', binary: () => 'BLOAD"CAS:",R', ascii: () => 'RUN"CAS:"' };   // without a name, the next file on the tape is taken
 const MX_TAPE_KIND = { basic: 'BASIC program', binary: 'machine code', ascii: 'ASCII file' };
 function mxTapeShow() {
-  const t = msx.tape, sig = (t ? mxTapeName + t.length + '@' + msx.tapePos : '') + '|' + msx.rec.length;
+  if (msx.deck) msx.deckSync();
+  const t = msx.tape, D = msx.deck && msx.deckProgress(), pos = D ? D.pos : msx.tapePos;
+  const sig = (t ? mxTapeName + t.length + '@' + pos : '') + '|' + msx.rec.length + '|' + msx.tapeReal + (D ? D.kind + D.moving + Math.round(D.frac * 200) : '');
   if (sig === mxTapeSig) return; mxTapeSig = sig;
-  $('mxTapeInfo').textContent = (t ? `Tape: ${mxTapeName} · at ${msx.tapePos.toLocaleString('en-AU')} of ${t.length.toLocaleString('en-AU')} bytes` : 'No tape') + (msx.rec.length ? ` · recorded ${msx.rec.length.toLocaleString('en-AU')} bytes` : '');
+  const WHAT = { sil: 'silence', hdr: 'header tone', data: 'data' };
+  $('mxTapeInfo').textContent = (t ? `Tape: ${mxTapeName} · at ${pos.toLocaleString('en-AU')} of ${t.length.toLocaleString('en-AU')} bytes` + (D ? ` · ${D.moving ? 'playing' : 'play pressed, motor off'}: ${WHAT[D.kind]}, ${Math.round(D.frac * D.secs)} of ${Math.round(D.secs)} s` : '') : 'No tape') + (msx.rec.length ? ` · recorded ${msx.rec.length.toLocaleString('en-AU')} bytes` : '');
   $('mxTapeRew').hidden = !t; $('mxTapeSave').hidden = !msx.rec.length;
+  $('mxTapePlay').hidden = !msx.tapeReal; $('mxTapePlay').disabled = !t; $('mxTapePlay').textContent = msx.deck ? 'Stop' : 'Play';
 }
 msx.onTape = (kind, arg) => {
   const msg = $('mxMsg');
   if (kind === 'error') { msg.className = 'msg err'; msg.textContent = arg === 'none' ? 'The program asked for the cassette, but no tape is in: press Insert tape and choose a .cas file, then give the command again.' : `End of tape ${mxTapeName}: nothing more to load. Rewind to load it again.`; }
+  else if (kind === 'played') { msg.className = 'msg'; msg.textContent = `The tape ${mxTapeName} has played to its end. Rewind to play it again.`; }
+  else if (kind === 'play' || kind === 'stop' || kind === 'block' || kind === 'idle') { }
   else if (kind === 'recorded') { msg.className = 'msg ok'; msg.textContent = `Recorded to tape: ${arg.toLocaleString('en-AU')} bytes so far. Press Save recording to download it as a .cas file.`; }
   mxTapeShow();
 };
@@ -2062,7 +2070,10 @@ $('mxTapeFile').onchange = () => {
     mscr.focus();
   });
 };
-$('mxTapeRew').onclick = () => { msx.tapePos = 0; mxTapeShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = 'Tape rewound.'; };
+$('mxTapeReal').onchange = () => { msx.tapeReal = $('mxTapeReal').checked; if (!msx.tapeReal) { msx.tapeStop(); msx.recS = null; } else msx.pcSeen = msx.pcOut(); try { localStorage.setItem('msxbench.tapeReal', msx.tapeReal ? '1' : '0'); } catch (e) {} mxTapeSig = ''; mxTapeShow(); };
+try { if (localStorage.getItem('msxbench.tapeReal') === '1') { $('mxTapeReal').checked = true; msx.tapeReal = true; } } catch (e) {}
+$('mxTapePlay').onclick = () => { const msg = $('mxMsg'); if (msx.deck) { msx.tapeStop(); msg.className = 'msg'; msg.textContent = 'Tape stopped.'; } else if (msx.tapePlay()) { msg.className = 'msg ok'; msg.textContent = 'Play is pressed. The tape moves while the computer holds the cassette motor on: give the load command (CLOAD, BLOAD"CAS:",R or RUN"CAS:") and wait for the header tone. A file\'s first block follows 6.7 s of tone, and each kilobyte takes about 9 s.'; } else { msg.className = 'msg err'; msg.textContent = 'Nothing left on the tape from here: rewind it.'; } mxTapeSig = ''; mxTapeShow(); mscr.focus(); };
+$('mxTapeRew').onclick = () => { if (msx.deck) msx.tapeStop(); msx.tapePos = 0; mxTapeShow(); $('mxMsg').className = 'msg'; $('mxMsg').textContent = 'Tape rewound.'; };
 $('mxTapeSave').onclick = () => {
   const data = new Uint8Array(msx.rec), n = data.length;
   mxSaved(mxDownload(`msx-tape-${mxStamp()}.cas`, data, 'application/octet-stream').then(f => { if (f) { msx.rec = []; mxTapeShow(); } return f; }), f => `Recording saved to ${f}: ${n.toLocaleString('en-AU')} bytes. The recording has been cleared for the next one.`);
@@ -2154,7 +2165,7 @@ function msxIoNet(c, name, B) {
   }
   const ps = io && lo >= 0xA0 && lo <= 0xA2;
   if ((d = /^DA(\d)$/.exec(name))) return ps ? D(+d[1]) : 'z';
-  if ((d = /^IOA(\d)$/.exec(name))) { const v = (msx.joy & 0x3F) | 0xC0; return v >> +d[1] & 1; }
+  if ((d = /^IOA(\d)$/.exec(name))) { const v = (msx.joy & 0x3F) | 0x40 | msx.tapeIn() << 7; return v >> +d[1] & 1; }
   if ((d = /^IOB(\d)$/.exec(name))) return msx.psg[15] >> +d[1] & 1;
   switch (name) { case 'BDIR': return io && T.wr === 0 && (lo === 0xA0 || lo === 0xA1) ? 1 : 0; case 'BC1': return io && (lo === 0xA0 && T.wr === 0 || lo === 0xA2 && T.rd === 0) ? 1 : 0; case 'BC2': case 'A8': return 1; case 'A9': return 0;
     case 'RESET': return 1; case 'CLOCK': return clk; case 'A': case 'B': case 'C': return 'z'; }

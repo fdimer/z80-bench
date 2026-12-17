@@ -7,7 +7,7 @@ This branch turns Z80 Bench into an MSX1 computer: the Z80 with its pinout, bus 
 - **Keyboard**: the international MSX matrix, from the PC keyboard by key position or the on-screen keyboard.
 - **Cartridges** in slot 1: plain ROMs and the Konami, Konami SCC, ASCII 8K and ASCII 16K mega-ROM mappers.
 - **Debugging**: memory bitmap of the ROMs, RAM and video RAM tinted by use (BASIC's areas, the VDP's tables), an MSX hardware panel (slots, VDP registers, PPI, sound chip registers), RAM and video RAM dumps, and a text listing with the system variables and the BASIC program.
-- **Cassette**: `.cas` tape files load instantly through the BIOS tape routines (CLOAD, BLOAD, LOAD/RUN "CAS:"); CSAVE, BSAVE and SAVE record to a new `.cas` file.
+- **Cassette**: `.cas` tape files load instantly through the BIOS tape routines (CLOAD, BLOAD, LOAD/RUN "CAS:"); CSAVE, BSAVE and SAVE record to a new `.cas` file. With **Real tape signal** ticked the BIOS's own routines run instead: the blocks of the `.cas` file are played as 1,200 baud FSK (one cycle of 1,200 Hz for a 0, two of 2,400 Hz for a 1, a start bit and two stop bits, 6.7 s or 1.7 s of header tone before each block) on the sound chip's IOA7 pin, the tape moving only while the motor relay (PPI PC4) is on; saving is decoded from the timing of the cassette output's edges (PC5).
 - **Sound**: the AY-3-8910's three tone channels, noise and envelope, and the key click, played in real time.
 - **Memory and I/O chips, with faults**: the ROMs, the main and video RAM chips, the Z80 and the three support chips (IC2 TMS9929A, IC16 8255 PPI, IC48 AY-3-8910) have live pins wired as on the Sony service manual's schematic; click a pin to hold its line high or low or to disconnect it. `node tests/msx-test.js` checks the faults.
 

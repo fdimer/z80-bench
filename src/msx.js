@@ -21,6 +21,7 @@
 // Cassette: .cas tape images are handled by trapping the BIOS tape routines (TAPION 00E1h, TAPIN 00E4h, TAPIOF
 // 00E7h, TAPOON 00EAh, TAPOUT 00EDh, TAPOOF 00F0h) instead of modelling the audio signal, so loading and saving
 // are instant. A .cas file is the bytes of each tape block, every block preceded by an 8-byte marker.
+// With tapeReal set the routines run instead and the audio signal is modelled: see 'the cassette as a signal'.
 // Sound: the AY-3-8910's three square-wave tone channels, noise generator and envelope are computed sample by
 // sample as emulated time passes (when audioRate is set) into a ring buffer the page plays; the 1-bit key click
 // on PPI port C bit 7 is mixed in.
@@ -30,6 +31,7 @@
 
 const MSX = {
   CPU_HZ: 3579545,
+  TAPE_BIT: 3579545 / 1200,      // T-states in one bit on tape
   LINE_T: 228,              // T-states per scan line (CPU clock = video clock / 3)
   LINES: 313,               // PAL
   W: 256, H: 192, BORDER: 12,
@@ -181,6 +183,7 @@ class MSXMachine {
     };
     this.audioRate = 0; this.abuf = new Float32Array(32768); this.aw = 0; this.audioT = 0;
     this.tape = null; this.tapePos = 0; this.rec = []; this.onTape = () => {};
+    this.tapeReal = false; this.deck = null; this.recS = null; this.pcSeen = 0;      // the tape as a signal: see below
     this.reset();
   }
   // HB-55P: 16K of RAM at C000h in slot 0. HB-75P: 64K of RAM in slot 2.
@@ -295,7 +298,7 @@ class MSXMachine {
   ppiPut(r, v) {
     if (r === 0) this.ppiA = v; else if (r === 2) this.ppiC = v;
     else if (r === 3) { if (v & 0x80) { this.ppiCtl = v; this.ppiC = 0; } else { const b = 1 << ((v >> 1) & 7); this.ppiC = v & 1 ? this.ppiC | b : this.ppiC & ~b; } }
-    this.slots();
+    this.slots(); if (this.tapeReal) this.tapePc();
   }
   keyCols() { const row = this.pcOut() & 15, v = row < 11 ? ~this.keys[row] & 0xFF : 0xFF; return this.ppiF ? v & this.pbAnd | this.pbOr : v; }
   // the sound chip's BDIR, BC2 and BC1 for this cycle, as it sees them, and what they make it do
@@ -304,7 +307,7 @@ class MSXMachine {
     const bdir = Y.BDIR !== undefined ? Y.BDIR : wr && (lo === 0xA0 || lo === 0xA1) ? 1 : 0, bc1 = Y.BC1 !== undefined ? Y.BC1 : lo === 0xA0 && wr || lo === 0xA2 && !wr ? 1 : 0, bc2 = Y.BC2 !== undefined ? Y.BC2 : 1;
     const k = bdir << 2 | bc2 << 1 | bc1; return k === 1 || k === 4 || k === 7 ? 'addr' : k === 6 ? 'write' : k === 3 ? 'read' : null;
   }
-  psgGet() { const v = this.psgAddr === 14 ? (this.joy & 0x3F) | 0x40 | 0x80 : this.psg[this.psgAddr & 15]; return this.psgAddr === 14 && this.psgF ? v & this.ioaAnd | this.ioaOr : v; }
+  psgGet() { const v = this.psgAddr === 14 ? (this.joy & 0x3F) | 0x40 | this.tapeIn() << 7 : this.psg[this.psgAddr & 15]; return this.psgAddr === 14 && this.psgF ? v & this.ioaAnd | this.ioaOr : v; }
   psgPut(v) { this.psg[this.psgAddr] = v; if (this.psgAddr === 13) { this.envPos = 0; this.envCnt = 0; } }
   vdpGet(mode) { if (mode) { const v = this.vstat; this.vstat &= 0x1F; this.vlatch = -1; return v; } const v = this.vbuf; this.vbuf = this.vget(this.vaddr); this.vaddr = (this.vaddr + 1) & 0x3FFF; this.vlatch = -1; return v; }
   vdpPut(mode, v) {
@@ -319,6 +322,7 @@ class MSXMachine {
     this.cpu.reset();
     this.t = 0; this.nextLine = MSX.LINE_T; this.line = 0; this.frames = 0;
     this.ppiA = 0; this.ppiC = 0; this.ppiCtl = 0x82; this.slotReg = 0; if (this.ioF) this.ioFaults();
+    if (this.deck) { this.deck.lastT = 0; this.deck.motor = true; } this.pcSeen = 0; this.recS = null;
     this.vreg.fill(0); this.vstat = 0; this.vaddr = 0; this.vbuf = 0; this.vlatch = -1;
     this.psg.fill(0); this.psgAddr = 0; this.psg[7] = 0xFF;
     this.toneCnt = [0, 0, 0]; this.toneOut = [0, 0, 0]; this.noiseCnt = 0; this.lfsr = 1; this.envCnt = 0; this.envPos = 0;
@@ -367,7 +371,7 @@ class MSXMachine {
     switch (p & 0xFF) {
       case 0x98: { const v = this.vbuf; this.vbuf = this.vget(this.vaddr); this.vaddr = (this.vaddr + 1) & 0x3FFF; this.vlatch = -1; return v; }
       case 0x99: { const v = this.vstat; this.vstat &= 0x1F; this.vlatch = -1; return v; }
-      case 0xA2: return this.psgAddr === 14 ? (this.joy & 0x3F) | 0x40 | 0x80 : this.psg[this.psgAddr & 15];   // bit 6: ANSI keyboard; bit 7: cassette input
+      case 0xA2: return this.psgAddr === 14 ? (this.joy & 0x3F) | 0x40 | this.tapeIn() << 7 : this.psg[this.psgAddr & 15];   // bit 6: ANSI keyboard; bit 7: cassette input
       case 0xA8: return this.ppiA;
       case 0xA9: { const row = this.ppiC & 15; return row < 11 ? ~this.keys[row] & 0xFF : 0xFF; }
       case 0xAA: return this.ppiC;
@@ -394,6 +398,7 @@ class MSXMachine {
         else { const b = 1 << ((v >> 1) & 7); this.ppiC = v & 1 ? this.ppiC | b : this.ppiC & ~b; }   // set or clear one bit of port C
         break;
     }
+    if (this.tapeReal && (p & 0xFE) === 0xAA) this.tapePc();
   }
   // the video processor's own reads and writes of its RAM
   vget(a) { this.acc[4]++; const v = this.faulty && this.vBank.faulty ? memBankRead(this.vBank, a, false) : this.vram[a]; return this.vdpF ? v & this.rdAnd | this.rdOr : v; }
@@ -540,7 +545,73 @@ class MSXMachine {
     c.f = (c.f & 0xFE) | cy;
     c.pc = this.read(c.sp) | this.read((c.sp + 1) & 0xFFFF) << 8; c.sp = (c.sp + 2) & 0xFFFF;                          // RET
   }
-  preStep() { this.tapeTrap(); }
+  // ---- the cassette as a signal (tapeReal): the BIOS's own tape routines run, at the machine's speed ----
+  // MSX tape is 1200 baud FSK: a 0 is one cycle of 1200 Hz, a 1 two cycles of 2400 Hz; a byte is a start bit (0),
+  // eight data bits, least significant first, and two stop bits (1). Each block is preceded by a header of 2400 Hz:
+  // a long one (16,000 cycles, 6.7 s) before a file's first block, a short one (4,000 cycles, 1.7 s) before the
+  // others. Playing: the blocks of the .cas file become that signal on the sound chip's IOA7 pin, and the tape
+  // moves only while the deck is playing and the computer holds the motor relay on (PPI PC4 low). Recording: the
+  // edges of PC5, the cassette output, are timed and turned back into bytes; each block ends when the motor stops,
+  // when a new header starts, or after a silence.
+  motorOn() { return !(this.pcOut() & 0x10); }
+  tapeIn() { const D = this.deck; if (!D || !this.tapeReal) return 1; this.deckSync(); return this.deckLevel(D.tau); }
+  deckSync() { const D = this.deck; if (!D) return; if (D.playing && D.motor) { D.tau += this.t - D.lastT; if (D.tau >= D.end) return this.deckEnd(); } D.lastT = this.t; }
+  deckEnd() { const D = this.deck; this.deck = null; this.tapePos = this.tape ? this.tape.length : 0; this.onTape('played'); }
+  // start the deck from the block at or after tapePos
+  tapePlay() {
+    const t = this.tape; if (!t) return false;
+    const segs = []; let at = 0, first = true; const B = MSX.TAPE_BIT, add = (kind, len, x) => { segs.push(Object.assign({ kind, t0: at, len }, x)); at += len; };
+    for (let p = (this.tapePos + 7) & ~7; p + 8 <= t.length; p += 8) {
+      if (!this.casHeaderAt(p)) continue;
+      let e = p + 8; while (e < t.length && !((e & 7) === 0 && e + 8 <= t.length && this.casHeaderAt(e))) e++;
+      let n = e - p - 8, m = t[p + 8], file = n >= 16 && (m === 0xD3 || m === 0xD0 || m === 0xEA); if (file) for (let i = 1; i < 10; i++) if (t[p + 8 + i] !== m) file = false;
+      if (file) n = 16;                                                       // a file's name block is ten marker bytes and six letters; padding after it is not on the tape
+      add('sil', first ? MSX.CPU_HZ / 2 : MSX.CPU_HZ, { pos: p }); first = false;
+      add('hdr', (file ? 16000 : 4000) * B / 2, { pos: p });
+      add('data', n * 11 * B, { from: p + 8, n, pos: p + 8 });
+      p = ((e + 7) & ~7) - 8;
+    }
+    if (!segs.length) return false;
+    add('sil', MSX.CPU_HZ / 4, { pos: t.length });
+    this.deck = { segs, end: at, tau: 0, lastT: this.t, playing: true, motor: this.motorOn(), hint: 0 };
+    this.onTape('play'); return true;
+  }
+  tapeStop() { if (this.deck) { this.deckSync(); if (this.deck) { this.tapePos = this.deckSeg(this.deck.tau).pos; this.deck = null; } this.onTape('stop'); } }
+  deckSeg(tau) { const D = this.deck, S = D.segs; let i = D.hint; if (S[i].t0 > tau || S[i].t0 + S[i].len <= tau) { i = 0; while (i < S.length - 1 && S[i].t0 + S[i].len <= tau) i++; D.hint = i; } return S[i]; }
+  deckLevel(tau) {
+    const g = this.deckSeg(tau), x = tau - g.t0, B = MSX.TAPE_BIT;
+    if (g.kind === 'sil') return 1;
+    if (g.kind === 'hdr') return Math.floor(x / (B / 4)) & 1 ? 0 : 1;
+    const i = Math.floor(x / B), k = Math.floor(i / 11), b = i % 11, bit = b === 0 ? 0 : b <= 8 ? (this.tape[g.from + k] >> (b - 1)) & 1 : 1;
+    return Math.floor((x - i * B) / (bit ? B / 4 : B / 2)) & 1 ? 0 : 1;
+  }
+  deckProgress() { const D = this.deck; if (!D) return null; const g = this.deckSeg(D.tau); return { frac: D.tau / D.end, secs: D.end / MSX.CPU_HZ, pos: g.kind === 'data' ? g.from + Math.floor((D.tau - g.t0) / (11 * MSX.TAPE_BIT)) : g.pos, kind: g.kind, moving: D.playing && D.motor }; }
+  // port C has been written: the motor relay (PC4) and the cassette output (PC5)
+  tapePc() {
+    const v = this.pcOut(), ch = v ^ this.pcSeen; this.pcSeen = v; const on = !(v & 0x10);
+    if (this.deck && (ch & 0x10)) { this.deckSync(); if (this.deck) { this.deck.motor = on; this.deck.lastT = this.t; } }
+    if (ch & 0x20) this.recEdge();
+    if ((ch & 0x10) && !on) this.recGap();
+  }
+  recEdge() {
+    const R = this.recS || (this.recS = { last: -1e12, s: 0, l: 0, ones: 0, st: 'idle', n: 0, v: 0, bytes: [] }), dt = this.t - R.last, B = MSX.TAPE_BIT; R.last = this.t;
+    if (dt > B * 0.875) return this.recGap(true);                             // longer than any half cycle: the signal had stopped
+    if (dt < B * 0.375) { R.l = 0; if (++R.s === 4) { R.s = 0; this.recBit(1); } }
+    else { R.s = 0; if (++R.l === 2) { R.l = 0; this.recBit(0); } }
+  }
+  recBit(b) {
+    const R = this.recS;
+    if (R.st === 'data') { if (R.n < 8) { R.v |= b << R.n; if (++R.n === 8) R.bytes.push(R.v); } else { R.st = 'gap'; R.ones = b; if (!b) this.recBit(0); } return; }
+    if (b) { if (++R.ones === 200 && R.bytes.length) this.recBlock(); return; }          // a run of 1s this long is a new header
+    if (R.ones >= 1 && (R.st === 'gap' || R.ones >= 100)) { R.st = 'data'; R.n = 0; R.v = 0; } R.ones = 0;      // a start bit, after stop bits or after a header
+  }
+  recGap(keepEdge) { const R = this.recS; if (!R) return; if (R.bytes.length) this.recBlock(); R.s = R.l = R.ones = 0; R.st = 'idle'; }
+  recBlock() {
+    const R = this.recS; while (this.rec.length % 8) this.rec.push(0);
+    this.rec.push(...MSX_CAS_HDR, ...R.bytes); R.bytes = []; R.st = 'idle'; this.onTape('recorded', this.rec.length);
+  }
+  tapeTick() { const D = this.deck; if (D && D.playing && D.motor && this.t - D.lastT > MSX.CPU_HZ / 50) this.deckSync(); const R = this.recS; if (R && R.bytes.length && this.t - R.last > MSX.CPU_HZ / 20) this.recGap(); }
+  preStep() { if (this.tapeReal) this.tapeTick(); else this.tapeTrap(); }
   intOut() { return !(this.vdpF && this.intCut) && !!(this.vstat & 0x80) && !!(this.vreg[1] & 0x20); }      // the VDP's /INT pin: frame flag and interrupt enable
   syncInt() { const i = this.z80c.lv.INT; this.cpu.intLine = i !== undefined ? i === 0 : this.intOut(); }
   afterStep(cyc) {

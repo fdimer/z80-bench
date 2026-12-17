@@ -119,4 +119,20 @@ ok(m.rec.length === 9 && m.rec[8] === 0x77, 'TAPOON and TAPOUT record a block');
     t.setPinFault('IC48', 'DA0', 1); t.output(0xA0, 2); t.output(0xA1, 0x10); t.clearFaults(); ok(t.psg[3] === 0x11, 'sound chip DA0 stuck high: the address 2 became 3, and the data has bit 0 set');
     t.setNetFault('RESETN', 0); ok(t.psg[8] === 0 && t.vreg[1] === 0, 'RESET line held low: the sound chip and the video processor are in reset'); t.clearFaults();
     ok(!t.ioF && t.faultList().length === 0, 'all cleared'); } }
+// the cassette as a signal: a .cas tape out as 1,200 baud tones, and the same edges back in through the recorder
+{ const q = new ctx.MSXMachine(); q.reset(); q.tapeReal = true; const HDR = [0x1F, 0xA6, 0xDE, 0xBA, 0xCC, 0x13, 0x7D, 0x74], B = ctx.MSX.TAPE_BIT;
+  const cas = Uint8Array.from([...HDR, ...Array(10).fill(0xD3), 65, 66, 32, 32, 32, 32, ...HDR, 0x00, 0xFF, 0xA5, 0x5A, 1, 2, 3, 4, 5, 6, 7]);
+  ok(q.tapeIn() === 1, 'no tape playing: the cassette input rests high');
+  q.insertTape(cas); ok(q.tapePlay() && q.deck.segs.map(g => g.kind).join() === 'sil,hdr,data,sil,hdr,data,sil', 'two blocks: silence, header, data for each');
+  const S = q.deck.segs; ok(Math.abs(S[1].len - 16000 * B / 2) < 1 && Math.abs(S[4].len - 4000 * B / 2) < 1 && S[2].n === 16 && S[5].n === 11, 'a long header (16,000 cycles) before the name block, a short one (4,000) before the next; 16 and 11 bytes');
+  const d0 = S[2].t0; let e = 0, last = 1; for (let x = 0; x < 11 * B; x += 20) { const v = q.deckLevel(d0 + x); if (v !== last) e++; last = v; }
+  ok(e === 35 || e === 36, 'the first byte, D3h, with its start bit and two stop bits is 36 half cycles (four 0s of two, seven 1s of four): ' + e + ' edges');
+  // run the deck and hand every edge to the recorder
+  q.onTape = () => {}; let lv = 1; const end = q.deck.end;
+  for (let tau = 0; tau < end; tau += 40) { const v = q.deckLevel(tau); if (v !== lv) { lv = v; q.t = tau; q.recEdge(); } }
+  q.t = end + 1e6; q.tapeTick();
+  ok(q.rec.length === cas.length && q.rec.every((v, i) => v === cas[i]), 'the recorder turns the tones back into the same .cas bytes (' + q.rec.length + ' of ' + cas.length + ')');
+  // the motor: the tape moves only while PC4 is low
+  q.reset(); q.tapePos = 0; q.tapePlay(); q.t = 1000; q.deckSync(); const a = q.deck.tau; q.output(0xAA, 0x10); q.t = 5000; q.deckSync(); const b = q.deck.tau; q.output(0xAA, 0x00); q.t = 6000; q.deckSync();
+  ok(a === 1000 && b === 1000 && q.deck.tau === 2000, 'the tape stands still while the motor relay is off'); }
 console.log(fails ? fails + ' FAILED' : 'all passed'); process.exit(fails ? 1 : 0);
