@@ -130,7 +130,7 @@ footer { border-top: 1px solid var(--line); padding-top: 14px; display: flex; fl
   </section>
 
   <footer>
-    <p class="small"><b>Sources.</b> Ferranti logic diagram LD6679/ULA2C210/1 (12 January 1982) and the cell circuits ULA 2C158/2, from the Ferranti archive catalogued in 2026 by Happy Little Diodes (<a href="https://youtu.be/jiW3P1rJRMc">watch the video about the archive</a>). The netlist, the Verilog and how they were checked are in the <a href="https://github.com/fdimer/z80-bench/tree/zx81-ULA/ula">zx81-ULA branch of fdimer/z80-bench</a>. Design version: <span id="ver">bef0ef3 2026-11-18</span>.</p>
+    <p class="small"><b>Sources.</b> Ferranti logic diagram LD6679/ULA2C210/1 (12 January 1982) and the cell circuits ULA 2C158/2, from the Ferranti archive catalogued in 2026 by Happy Little Diodes (<a href="https://youtu.be/jiW3P1rJRMc">watch the video about the archive</a>). The netlist, the Verilog and how they were checked are in the <a href="https://github.com/fdimer/z80-bench/tree/zx81-ULA/ula">zx81-ULA branch of fdimer/z80-bench</a>. Design version: <span id="ver">352b106 2026-11-19</span>.</p>
     <p class="small"><b>Terms of use.</b> The archive's documents are for preserving material of historical interest and for non-commercial, educational and archival research only; commercial use of them or their contents, including in connection with the manufacture, marketing or sale of goods, is prohibited by Sky UK Limited. This page, the netlist and the Verilog are made from those contents and carry the same terms: strictly not for commercial use of any kind. The code is under the PolyForm Noncommercial License 1.0.0.</p>
     <p class="small"><b>Not modelled.</b> The tape (LOAD is done by putting the program straight into RAM), a RAM pack's own address decoding (the 16K is one block on the ULA's RAM CS), and the analogue side of the pins. The Z80's timing follows the data sheet's shape with fixed delays.</p>
   </footer>
@@ -159,6 +159,7 @@ class Z80 {
   }
   reset() {
     this.a = 0xFF; this.f = 0xFF; this.b = this.c = this.d = this.e = this.h = this.l = 0;
+    this.wz = 0; this.q = 0;      // the two internal registers that leak into the undocumented flags (see step)
     this.a_ = this.f_ = this.b_ = this.c_ = this.d_ = this.e_ = this.h_ = this.l_ = 0;
     this.ix = this.iy = 0xFFFF; this.sp = 0xFFFF; this.pc = 0; this.i = 0; this.r = 0;
     this.iff1 = this.iff2 = 0; this.im = 0; this.halted = false; this.eiDelay = false;
@@ -166,14 +167,15 @@ class Z80 {
   }
   snapshot() {
     const s = {};
-    for (const k of ['a','f','b','c','d','e','h','l','a_','f_','b_','c_','d_','e_','h_','l_','ix','iy','sp','pc','i','r','iff1','iff2','im','halted']) s[k] = this[k];
+    for (const k of ['a','f','b','c','d','e','h','l','a_','f_','b_','c_','d_','e_','h_','l_','ix','iy','sp','pc','i','r','iff1','iff2','im','halted','wz','q']) s[k] = this[k];
     return s;
   }
   // pairs
   get bc() { return (this.b << 8) | this.c; } set bc(v) { this.b = (v >> 8) & 0xFF; this.c = v & 0xFF; }
   get de() { return (this.d << 8) | this.e; } set de(v) { this.d = (v >> 8) & 0xFF; this.e = v & 0xFF; }
   get hl() { return (this.h << 8) | this.l; } set hl(v) { this.h = (v >> 8) & 0xFF; this.l = v & 0xFF; }
-  get af() { return (this.a << 8) | this.f; } set af(v) { this.a = (v >> 8) & 0xFF; this.f = v & 0xFF; }
+  get af() { return (this.a << 8) | this._f; } set af(v) { this.a = (v >> 8) & 0xFF; this._f = v & 0xFF; }      // (POP AF does not count as changing the flags)
+  get f() { return this._f; } set f(v) { this._f = v; this.fch = true; }
 
   // ---- bus cycles ----
   fetch() {
@@ -221,7 +223,7 @@ class Z80 {
   idxAddr(xy) {
     if (!xy) return this.hl;
     const d = sgn(this.imm()); this.idle(5);
-    return ((xy === 1 ? this.ix : this.iy) + d) & 0xFFFF;
+    return (this.wz = ((xy === 1 ? this.ix : this.iy) + d) & 0xFFFF);
   }
   cond(y) {
     const f = this.f;
@@ -311,7 +313,7 @@ class Z80 {
       const a = this.pc, v = this.bus.read(a);
       if (this.log) this.cyc.push({ k: 'M1', a, d: v, rf: (this.i << 8) | this.r });
       this.r = (this.r & 0x80) | ((this.r + 1) & 0x7F);
-      this.idle(1); this.push(this.pc); this.pc = 0x0066;
+      this.idle(1); this.push(this.pc); this.pc = this.wz = 0x0066; this.q = 0;
       this.lastEvent = 'NMI';
       return this.cyc;
     }
@@ -332,6 +334,7 @@ class Z80 {
         // IM 0: supports an RST opcode placed on the data bus
         this.push(this.pc); this.pc = ((vec & 0xC7) === 0xC7) ? (vec & 0x38) : 0x0038;
       }
+      this.wz = this.pc; this.q = 0;
       this.lastEvent = 'INT';
       return this.cyc;
     }
@@ -342,17 +345,21 @@ class Z80 {
       this.r = (this.r & 0x80) | ((this.r + 1) & 0x7F);
       return this.cyc;
     }
+    // Q is a copy of the flags when the last instruction changed them and 0 when it did not: SCF and CCF show it.
+    // WZ (also called MEMPTR) is the processor's scratch address register: BIT n,(HL) shows its high byte.
+    this.fch = false;
     let op = this.fetch(), xy = 0;
-    while (op === 0xDD || op === 0xFD) { xy = op === 0xDD ? 1 : 2; op = this.fetch(); }
+    while (op === 0xDD || op === 0xFD) { xy = op === 0xDD ? 1 : 2; this.q = 0; op = this.fetch(); }      // (a prefix counts as an instruction that leaves the flags alone)
     if (op === 0xCB) {
       if (xy) {
         const base = xy === 1 ? this.ix : this.iy;
-        const addr = (base + sgn(this.imm())) & 0xFFFF;
+        const addr = this.wz = (base + sgn(this.imm())) & 0xFFFF;
         const o = this.mr(this.pc); this.pc = (this.pc + 1) & 0xFFFF; this.idle(2);
         this.execCBIdx(o, addr);
       } else this.execCB(this.fetch());
     } else if (op === 0xED) this.execED(this.fetch());
     else this.execMain(op, xy);
+    this.q = this.fch ? this._f : 0;
     return this.cyc;
   }
 
@@ -362,26 +369,26 @@ class Z80 {
       switch (z) {
         case 0:
           if (y === 0) {}
-          else if (y === 1) { let t = this.a; this.a = this.a_; this.a_ = t; t = this.f; this.f = this.f_; this.f_ = t; }
-          else if (y === 2) { this.idle(1); const d = sgn(this.imm()); this.b = (this.b - 1) & 0xFF; if (this.b) { this.idle(5); this.pc = (this.pc + d) & 0xFFFF; } }
-          else if (y === 3) { const d = sgn(this.imm()); this.idle(5); this.pc = (this.pc + d) & 0xFFFF; }
-          else { const d = sgn(this.imm()); if (this.cond(y - 4)) { this.idle(5); this.pc = (this.pc + d) & 0xFFFF; } }
+          else if (y === 1) { let t = this.a; this.a = this.a_; this.a_ = t; t = this._f; this._f = this.f_; this.f_ = t; }
+          else if (y === 2) { this.idle(1); const d = sgn(this.imm()); this.b = (this.b - 1) & 0xFF; if (this.b) { this.idle(5); this.pc = this.wz = (this.pc + d) & 0xFFFF; } }
+          else if (y === 3) { const d = sgn(this.imm()); this.idle(5); this.pc = this.wz = (this.pc + d) & 0xFFFF; }
+          else { const d = sgn(this.imm()); if (this.cond(y - 4)) { this.idle(5); this.pc = this.wz = (this.pc + d) & 0xFFFF; } }
           break;
         case 1:
           if (!q) this.setRP(p, this.imm16(), xy);
-          else { this.idle(7); this.setHL(this.add16(this.getHL(xy), this.getRP(p, xy)), xy); }
+          else { this.idle(7); const hl = this.getHL(xy); this.wz = (hl + 1) & 0xFFFF; this.setHL(this.add16(hl, this.getRP(p, xy)), xy); }
           break;
         case 2: {
           if (!q) {
-            if (p === 0) this.mw(this.bc, this.a);
-            else if (p === 1) this.mw(this.de, this.a);
-            else if (p === 2) { const n = this.imm16(), v = this.getHL(xy); this.mw(n, v & 0xFF); this.mw(n + 1, v >> 8); }
-            else this.mw(this.imm16(), this.a);
+            if (p === 0) { this.mw(this.bc, this.a); this.wz = this.a << 8 | ((this.c + 1) & 0xFF); }
+            else if (p === 1) { this.mw(this.de, this.a); this.wz = this.a << 8 | ((this.e + 1) & 0xFF); }
+            else if (p === 2) { const n = this.imm16(), v = this.getHL(xy); this.mw(n, v & 0xFF); this.mw(n + 1, v >> 8); this.wz = (n + 1) & 0xFFFF; }
+            else { const n = this.imm16(); this.mw(n, this.a); this.wz = this.a << 8 | ((n + 1) & 0xFF); }
           } else {
-            if (p === 0) this.a = this.mr(this.bc);
-            else if (p === 1) this.a = this.mr(this.de);
-            else if (p === 2) { const n = this.imm16(); const lo = this.mr(n), hi = this.mr(n + 1); this.setHL((hi << 8) | lo, xy); }
-            else this.a = this.mr(this.imm16());
+            if (p === 0) { this.a = this.mr(this.bc); this.wz = (this.bc + 1) & 0xFFFF; }
+            else if (p === 1) { this.a = this.mr(this.de); this.wz = (this.de + 1) & 0xFFFF; }
+            else if (p === 2) { const n = this.imm16(); const lo = this.mr(n), hi = this.mr(n + 1); this.setHL((hi << 8) | lo, xy); this.wz = (n + 1) & 0xFFFF; }
+            else { const n = this.imm16(); this.a = this.mr(n); this.wz = (n + 1) & 0xFFFF; }
           }
           break;
         }
@@ -393,7 +400,7 @@ class Z80 {
         }
         case 6:
           if (y === 6) {
-            if (xy) { const d = sgn(this.imm()); const n = this.imm(); this.idle(2); this.mw(((xy === 1 ? this.ix : this.iy) + d) & 0xFFFF, n); }
+            if (xy) { const d = sgn(this.imm()); const n = this.imm(); this.idle(2); this.mw(this.wz = ((xy === 1 ? this.ix : this.iy) + d) & 0xFFFF, n); }
             else this.mw(this.hl, this.imm());
           } else this.setR(y, this.imm(), xy);
           break;
@@ -406,8 +413,8 @@ class Z80 {
             case 3: this.a = ((a >> 1) | ((f & FC) << 7)) & 0xFF; this.f = (f & (FS | FZ | FPV)) | (this.a & 0x28) | (a & 1); break;
             case 4: this.daa(); break;
             case 5: this.a = a ^ 0xFF; this.f = (f & (FS | FZ | FPV | FC)) | FH | FN | (this.a & 0x28); break;
-            case 6: this.f = (f & (FS | FZ | FPV)) | FC | (a & 0x28); break;
-            case 7: this.f = (f & (FS | FZ | FPV)) | ((f & FC) ? FH : FC) | (a & 0x28); break;
+            case 6: this.f = (f & (FS | FZ | FPV)) | FC | (((this.q ^ f) | a) & 0x28); break;      // SCF, CCF: bits 3 and 5 come from A, and also from the old flags if the last instruction left them alone
+            case 7: this.f = (f & (FS | FZ | FPV)) | ((f & FC) ? FH : FC) | (((this.q ^ f) | a) & 0x28); break;
           }
           break;
         }
@@ -421,10 +428,10 @@ class Z80 {
       this.alu(y, z === 6 ? this.mr(this.idxAddr(xy)) : this.getR(z, xy));
     } else {
       switch (z) {
-        case 0: this.idle(1); if (this.cond(y)) this.pc = this.pop(); break;
+        case 0: this.idle(1); if (this.cond(y)) this.pc = this.wz = this.pop(); break;
         case 1:
           if (!q) this.setRP2(p, this.pop(), xy);
-          else if (p === 0) this.pc = this.pop();
+          else if (p === 0) this.pc = this.wz = this.pop();
           else if (p === 1) {
             let t;
             t = this.b; this.b = this.b_; this.b_ = t; t = this.c; this.c = this.c_; this.c_ = t;
@@ -434,29 +441,29 @@ class Z80 {
           else if (p === 2) this.pc = this.getHL(xy);
           else { this.idle(2); this.sp = this.getHL(xy); }
           break;
-        case 2: { const n = this.imm16(); if (this.cond(y)) this.pc = n; break; }
+        case 2: { const n = this.wz = this.imm16(); if (this.cond(y)) this.pc = n; break; }
         case 3:
           switch (y) {
-            case 0: this.pc = this.imm16(); break;
-            case 2: { const n = this.imm(); this.ioOut((this.a << 8) | n, this.a); break; }
-            case 3: { const n = this.imm(); this.a = this.ioIn((this.a << 8) | n); break; }
+            case 0: this.pc = this.wz = this.imm16(); break;
+            case 2: { const n = this.imm(); this.ioOut((this.a << 8) | n, this.a); this.wz = this.a << 8 | ((n + 1) & 0xFF); break; }
+            case 3: { const n = this.imm(), p = (this.a << 8) | n; this.a = this.ioIn(p); this.wz = (p + 1) & 0xFFFF; break; }
             case 4: {
               const lo = this.mr(this.sp), hi = this.mr(this.sp + 1); this.idle(1);
               const v = this.getHL(xy); this.mw(this.sp + 1, v >> 8); this.mw(this.sp, v & 0xFF); this.idle(2);
-              this.setHL((hi << 8) | lo, xy); break;
+              this.setHL(this.wz = (hi << 8) | lo, xy); break;
             }
             case 5: { const t = this.de; this.de = this.hl; this.hl = t; break; }
             case 6: this.iff1 = this.iff2 = 0; break;
             case 7: this.iff1 = this.iff2 = 1; this.eiDelay = true; break;
           }
           break;
-        case 4: { const n = this.imm16(); if (this.cond(y)) { this.idle(1); this.push(this.pc); this.pc = n; } break; }
+        case 4: { const n = this.wz = this.imm16(); if (this.cond(y)) { this.idle(1); this.push(this.pc); this.pc = n; } break; }
         case 5:
           if (!q) { this.idle(1); this.push(this.getRP2(p, xy)); }
-          else if (p === 0) { const n = this.imm16(); this.idle(1); this.push(this.pc); this.pc = n; }
+          else if (p === 0) { const n = this.wz = this.imm16(); this.idle(1); this.push(this.pc); this.pc = n; }
           break;
         case 6: this.alu(y, this.imm()); break;
-        case 7: this.idle(1); this.push(this.pc); this.pc = y << 3; break;
+        case 7: this.idle(1); this.push(this.pc); this.pc = this.wz = y << 3; break;
       }
     }
   }
@@ -465,7 +472,7 @@ class Z80 {
     const x = op >> 6, y = (op >> 3) & 7, z = op & 7;
     if (z === 6) {
       const ad = this.hl, v = this.mr(ad); this.idle(1);
-      if (x === 1) { this.bit(y, v, v); return; }
+      if (x === 1) { this.bit(y, v, this.wz >> 8); return; }      // BIT n,(HL): bits 3 and 5 are WZ's
       this.mw(ad, x === 0 ? this.rot(y, v) : x === 2 ? v & ~(1 << y) : v | (1 << y));
       return;
     }
@@ -488,17 +495,17 @@ class Z80 {
     const x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
     if (x === 1) {
       switch (z) {
-        case 0: { const v = this.ioIn(this.bc); this.f = (this.f & FC) | SZ53P[v]; if (y !== 6) this.setR(y, v, 0); break; }
-        case 1: this.ioOut(this.bc, y === 6 ? 0 : this.getR(y, 0)); break;
-        case 2: this.idle(7); if (!q) this.sbc16(this.getRP(p, 0)); else this.adc16(this.getRP(p, 0)); break;
+        case 0: { const v = this.ioIn(this.bc); this.wz = (this.bc + 1) & 0xFFFF; this.f = (this.f & FC) | SZ53P[v]; if (y !== 6) this.setR(y, v, 0); break; }
+        case 1: this.ioOut(this.bc, y === 6 ? 0 : this.getR(y, 0)); this.wz = (this.bc + 1) & 0xFFFF; break;
+        case 2: this.idle(7); this.wz = (this.hl + 1) & 0xFFFF; if (!q) this.sbc16(this.getRP(p, 0)); else this.adc16(this.getRP(p, 0)); break;
         case 3: {
-          const n = this.imm16();
+          const n = this.imm16(); this.wz = (n + 1) & 0xFFFF;
           if (!q) { const v = this.getRP(p, 0); this.mw(n, v & 0xFF); this.mw(n + 1, v >> 8); }
           else { const lo = this.mr(n), hi = this.mr(n + 1); this.setRP(p, (hi << 8) | lo, 0); }
           break;
         }
         case 4: { const v = this.a; this.a = 0; this.sub8(v, 0, true); break; }
-        case 5: this.pc = this.pop(); this.iff1 = this.iff2; break;
+        case 5: this.pc = this.wz = this.pop(); this.iff1 = this.iff2; break;
         case 6: this.im = [0, 0, 1, 2, 0, 0, 1, 2][y]; break;
         case 7:
           switch (y) {
@@ -506,36 +513,49 @@ class Z80 {
             case 1: this.idle(1); this.r = this.a; break;
             case 2: this.idle(1); this.a = this.i; this.f = (this.f & FC) | SZ53[this.a] | (this.iff2 ? FPV : 0); break;
             case 3: this.idle(1); this.a = this.r; this.f = (this.f & FC) | SZ53[this.a] | (this.iff2 ? FPV : 0); break;
-            case 4: { const v = this.mr(this.hl); this.idle(4); this.mw(this.hl, ((this.a << 4) | (v >> 4)) & 0xFF); this.a = (this.a & 0xF0) | (v & 0x0F); this.f = (this.f & FC) | SZ53P[this.a]; break; }
-            case 5: { const v = this.mr(this.hl); this.idle(4); this.mw(this.hl, ((v << 4) | (this.a & 0x0F)) & 0xFF); this.a = (this.a & 0xF0) | (v >> 4); this.f = (this.f & FC) | SZ53P[this.a]; break; }
+            case 4: { const v = this.mr(this.hl); this.wz = (this.hl + 1) & 0xFFFF; this.idle(4); this.mw(this.hl, ((this.a << 4) | (v >> 4)) & 0xFF); this.a = (this.a & 0xF0) | (v & 0x0F); this.f = (this.f & FC) | SZ53P[this.a]; break; }
+            case 5: { const v = this.mr(this.hl); this.wz = (this.hl + 1) & 0xFFFF; this.idle(4); this.mw(this.hl, ((v << 4) | (this.a & 0x0F)) & 0xFF); this.a = (this.a & 0xF0) | (v >> 4); this.f = (this.f & FC) | SZ53P[this.a]; break; }
           }
           break;
       }
     } else if (x === 2 && z <= 3 && y >= 4) {
+      // The block instructions. When one of the repeating ones goes round again (it does so by stepping PC back over
+      // itself) bits 3 and 5 of the flags are taken from the high byte of PC, and WZ is left at PC + 1.
       const inc = (y & 1) ? -1 : 1, rep = y >= 6;
+      const again = () => { this.idle(5); this.pc = (this.pc - 2) & 0xFFFF; this.wz = (this.pc + 1) & 0xFFFF; this._f = (this._f & ~0x28) | ((this.pc >> 8) & 0x28); };
       if (z === 0) { // LDI/LDD/LDIR/LDDR
         const v = this.mr(this.hl); this.mw(this.de, v); this.idle(2);
         this.hl = this.hl + inc; this.de = this.de + inc; this.bc = this.bc - 1;
         const n = (v + this.a) & 0xFF;
         this.f = (this.f & (FS | FZ | FC)) | (this.bc ? FPV : 0) | (n & F3) | ((n & 0x02) ? F5 : 0);
-        if (rep && this.bc) { this.idle(5); this.pc = (this.pc - 2) & 0xFFFF; }
+        if (rep && this.bc) again();
       } else if (z === 1) { // CPI/CPD/CPIR/CPDR
         const v = this.mr(this.hl); this.idle(5);
         const r = (this.a - v) & 0xFF, h = (this.a ^ v ^ r) & FH;
-        this.hl = this.hl + inc; this.bc = this.bc - 1;
+        this.hl = this.hl + inc; this.bc = this.bc - 1; this.wz = (this.wz + inc) & 0xFFFF;
         const n = (r - (h ? 1 : 0)) & 0xFF;
         this.f = (this.f & FC) | FN | (r & 0x80) | (r ? 0 : FZ) | h | (this.bc ? FPV : 0) | (n & F3) | ((n & 0x02) ? F5 : 0);
-        if (rep && this.bc && r) { this.idle(5); this.pc = (this.pc - 2) & 0xFFFF; }
-      } else if (z === 2) { // INI/IND/INIR/INDR
-        this.idle(1); const v = this.ioIn(this.bc); this.mw(this.hl, v);
-        this.b = (this.b - 1) & 0xFF; this.hl = this.hl + inc;
-        this.f = (SZ53[this.b] & ~FPV) | FN | (this.f & FC);
-        if (rep && this.b) { this.idle(5); this.pc = (this.pc - 2) & 0xFFFF; }
-      } else { // OUTI/OUTD/OTIR/OTDR
-        this.idle(1); const v = this.mr(this.hl); this.b = (this.b - 1) & 0xFF;
-        this.ioOut(this.bc, v); this.hl = this.hl + inc;
-        this.f = (SZ53[this.b] & ~FPV) | FN | (this.f & FC);
-        if (rep && this.b) { this.idle(5); this.pc = (this.pc - 2) & 0xFFFF; }
+        if (rep && this.bc && r) again();
+      } else {
+        // The I/O ones: S, Z and bits 3 and 5 come from B after it is counted down, N is bit 7 of the byte moved, and
+        // H and C are the carry of that byte added to a second number: C + 1 or C - 1 for the inputs, L (after HL
+        // has moved) for the outputs. P/V is the parity of the low three bits of that sum, exclusive-or B.
+        let v, k;
+        if (z === 2) { // INI/IND/INIR/INDR
+          this.idle(1); v = this.ioIn(this.bc); this.wz = (this.bc + inc) & 0xFFFF; this.mw(this.hl, v);
+          this.b = (this.b - 1) & 0xFF; this.hl = this.hl + inc; k = v + ((this.c + inc) & 0xFF);
+        } else { // OUTI/OUTD/OTIR/OTDR
+          this.idle(1); v = this.mr(this.hl); this.b = (this.b - 1) & 0xFF;
+          this.ioOut(this.bc, v); this.hl = this.hl + inc; this.wz = (this.bc + inc) & 0xFFFF; k = v + this.l;
+        }
+        const b = this.b, par = x => SZ53P[x & 0xFF] & FPV;
+        let f = SZ53[b] | ((v & 0x80) ? FN : 0) | (k > 255 ? FH | FC : 0) | par((k & 7) ^ b);
+        if (rep && b) {
+          // going round again changes P/V, and H when there was a carry, as well as bits 3 and 5
+          if (f & FC) { if (v & 0x80) { f ^= par((b - 1) & 7) ^ FPV; f = (f & ~FH) | ((b & 0x0F) === 0x00 ? FH : 0); } else { f ^= par((b + 1) & 7) ^ FPV; f = (f & ~FH) | ((b & 0x0F) === 0x0F ? FH : 0); } }
+          else f ^= par(b & 7) ^ FPV;
+          this.f = f; again();
+        } else this.f = f;
       }
     }
     // all other ED opcodes behave as an 8-T NOP
