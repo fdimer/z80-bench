@@ -13,6 +13,10 @@
 
 const ZX = {
   CPU_HZ: 3250000,          // 6.5 MHz crystal / 2
+  TAPE_PULSE: 487.5,        // half a tape pulse: 150 us
+  TAPE_GAP: 4225,           // the silence after each bit: 1.3 ms
+  TAPE_LEAD: 3250000,       // silence before a tape starts playing: 1 s
+  TAPE_END: 162500,         // this long without a pulse ends a recording: 50 ms
   LINE_T: 207,              // T-states per scan line as the ROM times it (64 us at 3.25 MHz is 208)
   W: 414,                   // 2 pixels per T-state across a whole line
   H: 312,                   // lines kept by the virtual TV
@@ -178,6 +182,7 @@ class ZX80 {
       this.cpu.lastEvent = null; return [{ k: 'ID', n: 4, held: why }];
     };
     this.tape = null; this.onTape = () => {};
+    this.tapeReal = false; this.play = null; this.rec = null;      // the tape as a signal: see 'the tape as a signal' below
     this.reset();
   }
   setMachine(m) {
@@ -377,7 +382,7 @@ class ZX80 {
     this.lineStart = 0; this.line = 0; this.hsyncEnd = -1;
     this.frames = 0; this.synced = false;
     this.fb.fill(0); this.front.fill(0);
-    this.tapeWaiting = false; this.tapeRefused = null;
+    this.tapeWaiting = false; this.tapeRefused = null; this.play = null; this.rec = null;
   }
   // ---- memory ----
   // Up to 16K: A14 selects ROM or RAM and A15 is ignored (it is the video trigger), so everything echoes above
@@ -471,18 +476,20 @@ class ZX80 {
       if (!this.vsync && !(this.ula && this.nmiGen)) { this.vsync = true; this.vsyncStart = this.t; }
       let d = 0x1F; for (let r = 0; r < 8; r++) if (!(p & (0x100 << r))) d &= ~this.keys[r];
       for (let n = 0; n < 5; n++) if (u['KBD' + n] !== undefined) d = u['KBD' + n] ? d | 1 << n : d & ~(1 << n);
-      const tape = u['TAPE IN'] !== undefined ? u['TAPE IN'] : this.rom8k ? 0 : 1;
+      const tape = u['TAPE IN'] !== undefined ? u['TAPE IN'] : this.tapeBit();
       return this.busD(d | 0x20 | (u['USA/UK'] === 0 ? 0 : 0x40) | tape << 7 | this.uCutD);
     }
     if (p & 1) return this.tx && this.kbufAlways() ? this.kbufByte(p) : 0xFF;
     if (!this.vsync && !(this.ula && this.nmiGen)) { this.vsync = true; this.vsyncStart = this.t; }   // a read with A0 low starts vertical sync (not while the ZX81's NMIs run)
+    if (this.play && !this.tx) return this.kbRows(p) | 0x60 | this.tapeBit() << 7;
     if (this.tx) return this.kbufOff() ? 0xFF : this.kbufByte(p);
     let d = 0x1F;
     for (let r = 0; r < 8; r++) if (!(p & (0x100 << r))) d &= ~this.keys[r];
     // D5 unused; D6 high = 50 Hz (the 8K ROM sets a 55-line MARGIN from it); D7 is the tape input, no signal = low
     // for the 8K ROM (it reads a high bit 7 as a tape pulse); the 4K ROM's loader is happy either way
-    return (d & 0x1F) | 0x60 | (this.rom8k ? 0 : 0x80);
+    return (d & 0x1F) | 0x60 | this.tapeBit() << 7;
   }
+  kbRows(p) { let d = 0x1F; for (let r = 0; r < 8; r++) if (!(p & (0x100 << r))) d &= ~this.keys[r]; return d & 0x1F; }
   output(p) {
     if (this.fx) {                        // the ULA acts when it sees IORQ and WR low, on what it sees on A0' and A1'
       const u = this.uv; if (u.IORQ === 1 || u.WR === 1) return;
@@ -500,7 +507,7 @@ class ZX80 {
   mrHeld() { const L = this.chipById.IC21.lv; return L.MR1 === 1 && L.MR2 === 1; }
   countLine() { if (this.tx) { if ('CP1' in this.chipById.IC21.lv || this.mrHeld()) { if (this.mrHeld()) this.lcntr = 0; return; } } this.lcntr = (this.lcntr + 1) & 7; }
   endVsync() {
-    this.vsync = false;
+    this.vsync = false; if (this.tapeReal) this.tapeEdge();
     if (this.t - this.vsyncStart > 400) this.newFrame();   // a real vertical sync (long pulse)
   }
   key(name, down) {
@@ -530,7 +537,7 @@ class ZX80 {
   waitSync() {
     if (this.z80c.lv.WAIT === undefined && this.ula && this.nmiGen && this.cpu.halted && !this.cpu.nmiPending && this.nextH < this.t + 4) { this.t = Math.max(this.t, this.nextH); this.hsyncs(); }
   }
-  preStep() { this.tapeTrap(); this.waitSync(); }
+  preStep() { if (this.tapeReal) this.tapeTick(); else this.tapeTrap(); this.waitSync(); }
   freeRun() {   // without horizontal sync the TV's own oscillator starts new lines
     while (this.t - this.lineStart > ZX.LINE_T * 1.25) this.newLine(this.lineStart + ZX.LINE_T);
   }
@@ -593,6 +600,61 @@ class ZX80 {
   }
   static tapeNeeds81(b) { return b && b.length >= 0x0D ? (b[0x0B] | b[0x0C] << 8) - 0x4000 : 0; }   // bytes of RAM a .p file fills
   insertTape(bytes) { this.tape = bytes; this.tapeRefused = null; }
+  // ---- the tape as a signal (tapeReal): the ROM's own SAVE and LOAD run, at the machine's speed ----
+  // On tape a bit is a burst of pulses, 150 us high and 150 us low: four for a 0, nine for a 1, then 1.3 ms of
+  // silence; bytes go most significant bit first. A ZX80 tape is RAM from 4000h to E_LINE (a .o file). A ZX81 tape
+  // is the program's name in the ZX81's character codes, the last one with bit 7 set, then RAM from 4009h to E_LINE
+  // (a .p file). Playing: the file is turned into that signal on the TAPE IN pin (bit 7 of the keyboard port) after
+  // a second of silence. Recording: the tape output is the TV/TAPE pin, which the ROM lifts with a port write and
+  // drops with a keyboard read; its rising edges are counted back into bits, and 50 ms without a burst ends the
+  // recording. (On a real machine the picture's own sync pulses go to tape as well; here a lone pulse is ignored.)
+  tapeBit() { const P = this.play; if (!P) return this.rom8k ? 0 : 1; return this.tapeLevel(this.t); }
+  tapeLevel(t) {
+    const P = this.play, dt = t - P.t0; if (dt < 0) return 0;
+    const at = P.at, n = at.length - 1; if (dt >= at[n]) return 0;
+    let lo = P.hint; if (at[lo] > dt || at[lo + 1] <= dt) { lo = 0; let hi = n; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (at[m] <= dt) lo = m; else hi = m; } P.hint = lo; }
+    const x = dt - at[lo], k = Math.floor(x / ZX.TAPE_PULSE);                   // k: which half-pulse of the bit
+    return k < 2 * ((P.bytes[lo >> 3] >> (7 - (lo & 7))) & 1 ? 9 : 4) && !(k & 1) ? 1 : 0;
+  }
+  // start playing the inserted tape (name: the ZX81 name to put in front; the file's own name is not stored in a .p)
+  tapePlay(name) {
+    if (!this.tape) return false;
+    let bytes = this.tape;
+    if (this.rom8k) { const nm = ZX80.zx81Name(name || 'A'); bytes = new Uint8Array(nm.length + this.tape.length); bytes.set(nm); bytes.set(this.tape, nm.length); }
+    const at = new Float64Array(bytes.length * 8 + 1); let t = 0;
+    for (let i = 0; i < bytes.length * 8; i++) { at[i] = t; t += ((bytes[i >> 3] >> (7 - (i & 7))) & 1 ? 18 : 8) * ZX.TAPE_PULSE + ZX.TAPE_GAP; }
+    at[bytes.length * 8] = t;
+    this.play = { bytes, at, t0: this.t + ZX.TAPE_LEAD, hint: 0, total: t + ZX.TAPE_LEAD };
+    this.onTape('play'); return true;
+  }
+  tapeStop() { if (this.play) { this.play = null; this.onTape('stop'); } }
+  tapeProgress() { const P = this.play; return P ? Math.max(0, Math.min(1, (this.t - P.t0 + ZX.TAPE_LEAD) / P.total)) : 0; }
+  static zx81Name(s) { const C = ' ??????????"?$:?()><=+-*/;,.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ', o = []; for (const ch of String(s).toUpperCase()) { const i = C.indexOf(ch); if (i >= 0 && ch !== '?' && o.length < 20) o.push(i); } if (!o.length) o.push(0x26); o[o.length - 1] |= 0x80; return Uint8Array.from(o); }
+  static zx81Text(codes) { const C = ' ??????????"?$:?()><=+-*/;,.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'; return Array.from(codes, c => C[c & 0x3F] || '?').join(''); }
+  // a rising edge on the tape output
+  tapeEdge() {
+    const R = this.rec || (this.rec = { last: -1e12, n: 0, bits: [], bad: 0 }), gap = this.t - R.last;
+    if (gap > ZX.TAPE_PULSE * 4) this.tapeBurst();
+    R.n++; R.last = this.t;
+  }
+  // a burst is over: four pulses are a 0, nine a 1; anything else is not tape (a lone pulse is the picture's sync)
+  tapeBurst() {
+    const R = this.rec, n = R.n; R.n = 0; if (!n) return;
+    if (n >= 3 && n <= 5) R.bits.push(0); else if (n >= 8 && n <= 10) R.bits.push(1); else if (R.bits.length) { if (R.bits.length >= 128) return this.tapeDone(); R.bits.length = 0; }      // 16 bytes or more: the end of a recording
+  }
+  tapeTick() {
+    const P = this.play; if (P && this.t - P.t0 > P.at[P.at.length - 1] + ZX.TAPE_GAP * 8) { this.play = null; this.tape = null; this.onTape('played'); }
+    const R = this.rec; if (R && (R.n || R.bits.length) && this.t - R.last > ZX.TAPE_END) { this.tapeBurst(); if (R.bits.length) this.tapeDone(); }
+  }
+  tapeDone() {
+    const R = this.rec, bits = R.bits, out = new Uint8Array(bits.length >> 3); R.bits = []; R.n = 0;
+    for (let i = 0; i < out.length * 8; i++) out[i >> 3] |= bits[i] << (7 - (i & 7));
+    if (out.length < 16) return;                                            // too short to be a program
+    if (!this.rom8k) return this.onTape('save', out);
+    let k = 0; while (k < out.length && !(out[k] & 0x80)) k++;               // the name ends at the character with bit 7 set
+    if (k >= out.length - 1) return this.onTape('error', 'SAVE: the recording has no program after its name.');
+    this.onTape('save', out.slice(k + 1), ZX80.zx81Text(out.subarray(0, k + 1)).trim());
+  }
   static tapeNeeds(b) { return b && b.length >= 0x0C ? (b[0x0A] | b[0x0B] << 8) - 0x4000 : 0; }   // bytes of RAM a .o file fills
   peekW(a) { return this.read(a) | this.read(a + 1) << 8; }
   // ---- RAM listing: system variables, memory areas, the BASIC program as text and a hex dump ----

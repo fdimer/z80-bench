@@ -135,4 +135,20 @@ ok((m.input(0xFEFE) & 0x1F) === 0x1F, 'other half-rows unaffected'); m.key('3', 
     t.ram.fill(0xFF, 0, 0x400); t.setNetFault('KBD', 0); ok(t.read(0xF710) === 0xFB && t.read(0xFF10) === 0xFF, 'KBD held low: the keyboard drives the data lines on every read, so key 3 clears D2 when A11 is low'); t.clearFaults(); t.key('3', false);
     t.write(0x4010, 0xFF); t.setPinFault('IC3', 'I/O1', 0); ok(t.read(0x4010) === 0x7F, 'ZX80 IC3 I/O1 holds D7, as drawn'); t.clearFaults();
     ok(!t.tx && t.faultList().length === 0, 'all cleared'); } }
+// the tape as a signal: a byte string out as pulses and back in through the recorder (no ROM needed)
+{ const z = new ctx.ZX80(rom, 'zx80'); z.reset(); z.tapeReal = true;
+  const data = Uint8Array.from([0xA5, 0x00, 0xFF, 0x3C, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+  ok(z.tapeBit() === 1, 'ZX80, no tape playing: the tape input rests high'); z.insertTape(data); z.tapePlay();
+  const P = z.play, T = ctx.ZX.TAPE_PULSE; let rises = 0, last = 0, bursts = [], n = 0, lastRise = -1e9;
+  for (let t = P.t0 - 100; t < P.t0 + P.at[P.at.length - 1] + 100; t += 50) { const v = z.tapeLevel(t); if (v && !last) { if (t - lastRise > 4 * T && n) { bursts.push(n); n = 0; } n++; lastRise = t; } last = v; } bursts.push(n);
+  ok(bursts.length === 160 && bursts.slice(0, 8).join('') === '94944949', 'the first byte, A5h (10100101), is bursts of 9, 4, 9, 4, 4, 9, 4, 9 pulses: ' + bursts.slice(0, 8).join(' '));
+  ok(z.tapeLevel(P.t0 - 1) === 0 && z.tapeLevel(P.t0 + 1) === 1 && z.tapeLevel(P.t0 + T + 1) === 0 && z.tapeLevel(P.t0 + 18 * T + 100) === 0, 'a second of silence, then 150 us high, 150 us low, and silence after the ninth pulse');
+  ok(Math.abs(P.at[1] - (18 * T + ctx.ZX.TAPE_GAP)) < 1 && Math.abs((P.at[9] - P.at[8]) - (8 * T + ctx.ZX.TAPE_GAP)) < 1, 'a 1 lasts 4.0 ms and a 0 2.5 ms');
+  // the recorder: the same pulses as rising edges on the tape output
+  let got = null; z.onTape = (k, a) => { if (k === 'save') got = a; };
+  const t0 = 5e6; z.t = t0 - 3e5; z.tapeEdge();                                 // a picture sync before the tape starts
+  for (let i = 0; i < data.length * 8; i++) { const one = (data[i >> 3] >> (7 - (i & 7))) & 1; for (let k = 0; k < (one ? 9 : 4); k++) { z.t = t0 + P.at[i] + k * 2 * T; z.tapeEdge(); } }
+  z.t += ctx.ZX.TAPE_END + 10; z.tapeTick();
+  ok(got && got.length === data.length && got.every((v, i) => v === data[i]), 'the recorder turns the pulses back into the same 20 bytes, ignoring a lone sync pulse before them');
+  ok(ctx.ZX80.zx81Text(ctx.ZX80.zx81Name('ab 1')) === 'AB 1' && (ctx.ZX80.zx81Name('AB')[1] & 0x80) === 0x80, 'a ZX81 name: character codes, the last with bit 7 set'); }
 console.log(fails ? fails + ' FAILED' : 'all passed'); process.exit(fails ? 1 : 0);

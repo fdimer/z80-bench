@@ -386,6 +386,8 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
         <div class="row">
           <button id="zxTapeIn" type="button">Insert tape…</button><input type="file" id="zxTapeFile" hidden>
           <span class="mono tapeinfo" id="zxTapeInfo">No tape</span>
+          <label class="inline" title="Off: SAVE and LOAD are done in no time. On: the ROM's own SAVE and LOAD run, and the program travels as pulses on the tape pins, at the machine's speed"><input type="checkbox" id="zxTapeReal"> Real tape signal</label>
+          <button id="zxTapePlay" type="button" hidden>Play</button>
           <button id="zxDumpBin" type="button">Dump RAM (.bin)</button>
           <button id="zxDumpTxt" type="button">RAM listing (.txt)</button>
         </div>
@@ -1748,7 +1750,7 @@ function renderZxState() {
     <div class="blk"><div class="hd">Keyboard and memory</div><div class="kv">Keys down <b>${keys.join(' ') || 'none'}</b> · RAM <b>${zx.ramSize / 1024}K</b> · ROM <b>${zxRom ? (zx.rom8k ? '8K' : '4K') + ' loaded' : 'none'}</b></div></div>`;
   if (html !== zxSig) { zxSig = html; $('zxState').innerHTML = html; }
 }
-function renderZx() { drawZx(); renderZxState(); if (typeof mcReady !== 'undefined' && mcReady) zxSideRender(); }
+function renderZx() { drawZx(); renderZxState(); if (typeof zxTapeTick === 'function') zxTapeTick(); if (typeof mcReady !== 'undefined' && mcReady) zxSideRender(); }
 // keyboard: PC keys and the on-screen ZX80 keyboard
 // legends from each ROM's own tables. ZX80: keyword at the K cursor (letter code + C0h) and SHIFT symbol (table at
 // 006Ch). ZX81: keyword (letter code + C0h), SHIFT symbol or keyword (table at 00A5h) and FUNCTION word (table at 00CCh).
@@ -1939,9 +1941,12 @@ function zxSetMachine(m, quiet) {
   if (!quiet) { if (zxRom) zxPowerOn(); else { if (running) stopRun(); resetCPU(); setStatus(`Load the ${zx.rom8k ? 'ZX81 (8K)' : 'ZX80 (4K)'} ROM to switch on the ${zxName()}`); render(); } }
 }
 function zxHintText() {
-  const tape = zx.rom8k
-    ? 'Tape: insert a .p program file, then type LOAD "" (J, SHIFT+P twice, NEW LINE); SAVE "NAME" (S, SHIFT+P, the name, SHIFT+P, NEW LINE) downloads the program as NAME.p. Both are instant. FUNCTION is SHIFT+NEW LINE: the next key gives the green word.'
-    : 'Tape: insert a .o program file, then type LOAD (W, then NEW LINE); SAVE (E, then NEW LINE) downloads the program as a .o file. Both are instant.';
+  const tape = zx.tapeReal
+    ? (zx.rom8k ? 'Tape (real signal): insert a .p program file, type LOAD "" (J, SHIFT+P twice, NEW LINE) and press Play; SAVE "NAME" is recorded from the tape output and downloaded as NAME.p when the pulses stop. Both take as long as on the real machine: about four seconds for each thousand bytes, less at Full speed. FUNCTION is SHIFT+NEW LINE: the next key gives the green word.'
+      : 'Tape (real signal): insert a .o program file, type LOAD (W, then NEW LINE) and press Play; SAVE (E, then NEW LINE) is recorded from the tape output and downloaded as a .o file when the pulses stop. Both take as long as on the real machine, less at Full speed.')
+    : zx.rom8k
+    ? 'Tape: insert a .p program file, then type LOAD "" (J, SHIFT+P twice, NEW LINE); SAVE "NAME" (S, SHIFT+P, the name, SHIFT+P, NEW LINE) downloads the program as NAME.p. Both are instant; tick Real tape signal to run the ROM\'s own SAVE and LOAD. FUNCTION is SHIFT+NEW LINE: the next key gives the green word.'
+    : 'Tape: insert a .o program file, then type LOAD (W, then NEW LINE); SAVE (E, then NEW LINE) downloads the program as a .o file. Both are instant; tick Real tape signal to run the ROM\'s own SAVE and LOAD.';
   const pic = zx.ula ? 'In SLOW mode the ULA\'s NMIs keep the picture on while BASIC runs; FAST blanks it while busy.' : 'The picture is built from the machine\'s own sync pulses, so it blanks while BASIC is busy, as on the real machine' + (zx.rom8k ? ' (the 8K ROM finds no NMI hardware on a ZX80, so it stays in FAST mode).' : '.');
   $('zxHint').textContent = `Click the picture and type, or use the keyboard above: keywords (white, top) come from the key pressed at the K cursor, red symbols need SHIFT, which latches for one key. Enter is NEWLINE and Backspace is RUBOUT (SHIFT+0). ${tape} RAM listing gives the system variables, the BASIC program as text and a hex dump. ${pic} Bigger RAM packs and the hi-res board (8K RAM at 2000h that answers refresh cycles, as the SCRAM and WRX boards did) are for programs that need them. The ROMs are not included: load your own 4 KB ZX80 or 8 KB ZX81 image; your browser keeps them.`;
 }
@@ -1985,7 +1990,18 @@ function zxSaved(p, ok) {
 }
 function zxStamp() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; }
 let zxTapeName = '';
-function zxTapeShow() { $('zxTapeInfo').textContent = zx.tape ? `Tape in: ${zxTapeName} (${zx.tape.length} bytes)` : 'No tape'; }
+let zxTapePct = -1;
+function zxTapeShow() {
+  const P = zx.play, pct = P ? Math.round(zx.tapeProgress() * 100) : -1;
+  $('zxTapeInfo').textContent = P ? `Playing ${zxTapeName}: ${pct}% of ${Math.round(P.total / ZX.CPU_HZ)} s` : zx.tape ? `Tape in: ${zxTapeName} (${zx.tape.length} bytes${zx.tapeReal ? ', about ' + Math.round(zxTapeSecs(zx.tape)) + ' s' : ''})` : 'No tape';
+  $('zxTapePlay').hidden = !zx.tapeReal; $('zxTapePlay').disabled = !zx.tape && !P; $('zxTapePlay').textContent = P ? 'Stop' : 'Play'; zxTapePct = pct;
+}
+// how long a file lasts on tape: four pulses and a gap for a 0, nine for a 1
+function zxTapeSecs(b) { let ones = 0; for (const v of b) for (let k = v; k; k &= k - 1) ones++; return (ones * (18 * ZX.TAPE_PULSE + ZX.TAPE_GAP) + (b.length * 8 - ones) * (8 * ZX.TAPE_PULSE + ZX.TAPE_GAP) + ZX.TAPE_LEAD) / ZX.CPU_HZ; }
+function zxTapeTick() { if (zx.play ? Math.round(zx.tapeProgress() * 100) !== zxTapePct : zxTapePct >= 0) zxTapeShow(); }
+$('zxTapeReal').onchange = () => { zx.tapeReal = $('zxTapeReal').checked; if (!zx.tapeReal) { zx.tapeStop(); zx.rec = null; } try { localStorage.setItem('zxbench.tapeReal', zx.tapeReal ? '1' : '0'); } catch (e) {} zxTapeShow(); zxHintText(); };
+try { if (localStorage.getItem('zxbench.tapeReal') === '1') { $('zxTapeReal').checked = true; zx.tapeReal = true; } } catch (e) {}
+$('zxTapePlay').onclick = () => { const msg = $('zxMsg'); if (zx.play) zx.tapeStop(); else if (zx.tapePlay(zxTapeName.replace(/\.[^.]*$/, ''))) { msg.className = 'msg ok'; msg.textContent = `Playing ${zxTapeName}: a second of silence, then the program. ${zx.rom8k ? 'LOAD "" must be waiting before the first pulses arrive.' : 'LOAD must be waiting before the first pulses arrive.'}`; } zxTapeShow(); zscr.focus(); };
 zx.onTape = (kind, arg, name) => {
   const msg = $('zxMsg');
   if (kind === 'save') {
@@ -1994,6 +2010,8 @@ zx.onTape = (kind, arg, name) => {
     zxSaved(zxDownload(fname, arg, 'application/octet-stream'), f => `SAVE: ${n} bytes written to ${f} (look in your downloads).`);
   }
   else if (kind === 'load') { msg.className = 'msg ok'; msg.textContent = `LOAD: ${arg} bytes loaded from ${zxTapeName}. ${zx.rom8k ? 'Type LIST (K) or RUN (R), unless it started by itself.' : 'Type LIST (A) or RUN (R).'}`; zxTapeName = ''; disDirty = true; }
+  else if (kind === 'play' || kind === 'stop') { }
+  else if (kind === 'played') { msg.className = 'msg ok'; msg.textContent = `The tape has played to its end. If the ${zxName()} took it, the program is in: ${zx.rom8k ? 'type LIST (K) or RUN (R), unless it started by itself' : 'type LIST (A) or RUN (R)'}. If it is still waiting, press SPACE for BREAK.`; zxTapeName = ''; disDirty = true; }
   else if (kind === 'idle') { if (/listening/.test(msg.textContent)) msg.textContent = ''; }
   else if (kind === 'wait') { msg.className = 'msg'; msg.textContent = `LOAD is listening for a tape: insert a ${zx.rom8k ? '.p' : '.o'} file (or press SPACE for BREAK).`; }
   else { msg.className = 'msg err'; msg.textContent = arg; if (!zx.tape) zxTapeName = ''; }
@@ -2026,7 +2044,7 @@ $('zxTapeFile').onchange = () => {
     }
     zx.insertTape(bytes); zxTapeName = f.name; zxTapeShow();
     const how = zx.rom8k ? 'LOAD "" (J, SHIFT+P twice, NEW LINE)' : 'LOAD (W, then NEW LINE)';
-    msg.className = 'msg ok'; msg.textContent = (zx.tapeWaiting && !note ? `${f.name} inserted: loading…` : `${f.name} inserted. Type ${how}.`) + note;
+    msg.className = 'msg ok'; msg.textContent = (zx.tapeReal ? `${f.name} inserted. Type ${how}, then press Play.` : zx.tapeWaiting && !note ? `${f.name} inserted: loading…` : `${f.name} inserted. Type ${how}.`) + note;
     zscr.focus();
   });
 };
@@ -2084,7 +2102,7 @@ const MC = {
         case 'CLK': return clk ? 0 : 1; case 'OSC': return clk;
         case 'NMI': return zx.nmiGen && zx.hsyncAt(at) ? 0 : 1;
         case 'TV/TAPE': { if (zx.vsync || zx.hsyncAt(at)) return 'S'; const x = (at - zx.lineStart) * 2, o = zx.line * ZX.W + x; return x >= 0 && x + 1 < ZX.W && zx.line >= 0 && zx.line < ZX.H && (zx.fb[o] || zx.fb[o + 1]) ? 'B' : 'W'; }
-        case 'TAPE IN': return 0; case 'USA/UK': return 1;
+        case 'TAPE IN': return zx.play ? zx.tapeLevel(at) : 0; case 'USA/UK': return 1;
       }
       return 'z';
     }
