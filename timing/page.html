@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Osborne Executive timing bench</title>
+<style>
+:root{--bg:#f6f5f1;--panel:#fff;--fg:#1c1c1a;--dim:#6b6a65;--line:#d9d7cf;--hi:#0a7d33;--lo:#b3261e;--acc:#1f5fbf;--wave:#1c1c1a;--mark:#e9e6da}
+@media (prefers-color-scheme:dark){:root{--bg:#161614;--panel:#1f1f1c;--fg:#ecebe6;--dim:#9a988f;--line:#3a3934;--hi:#5fd08a;--lo:#ff8a80;--acc:#8ab4ff;--wave:#ecebe6;--mark:#2b2a26;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.4 system-ui,sans-serif}
+header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
+h1{font-size:15px;margin:0 8px 0 0}label{color:var(--dim)}select,button{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+button{cursor:pointer}main{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:calc(100vh - 54px)}
+@media (max-width:800px){main{grid-template-columns:1fr}}
+aside{border-right:1px solid var(--line);padding:10px;overflow:auto;max-height:calc(100vh - 54px)}
+aside h2{font-size:12px;margin:12px 0 4px;color:var(--dim);font-weight:600}aside label{display:block;color:var(--fg);padding:1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+aside small{color:var(--dim)}.sets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+section{padding:10px 14px;min-width:0}#wrap{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+canvas{display:block;width:100%;cursor:crosshair}#read{display:flex;flex-wrap:wrap;gap:6px 18px;padding:8px 2px;color:var(--dim)}#read b{color:var(--fg);font-weight:600}
+table{border-collapse:collapse;width:100%;margin-top:6px}th,td{text-align:left;padding:3px 8px;border-bottom:1px solid var(--line)}th{color:var(--dim);font-weight:600}
+tr.acc{cursor:pointer}.ok{color:var(--hi)}.bad{color:var(--lo)}p.note{color:var(--dim);max-width:70em}
+</style></head><body>
+<header><h1>Osborne Executive timing bench</h1>
+<span><label>Program </label><select id="prog"></select></span>
+<span><label>Fault </label><select id="fault"><option value="none">None (healthy board)</option><option value="ub24a-early">UB24 first half does not wait for its clock</option></select></span>
+<span><label>Stick </label><select id="snet"><option value="">no output</option></select> <select id="sval"><option value="0">low</option><option value="1">high</option></select></span>
+<span><button id="zin">Zoom in</button> <button id="zout">Zoom out</button> <button id="fit">Whole run</button> <button id="nextacc">Next RAM access</button></span>
+</header>
+<main><aside><div class="sets" id="sets"></div><div id="chips"></div></aside>
+<section><div id="wrap"><canvas id="cv" height="400"></canvas></div>
+<div id="read"></div>
+<p class="note">Drag to move, wheel to zoom. Click sets cursor A, Shift+click sets cursor B. Each trace is one chip output, named with its chip and pin. The top lane shows what the Z80 is doing: M1 = opcode fetch, RF = refresh, MR/MW = memory read/write, IR/IW = port read/write, with the address.</p>
+<h3 style="font-size:13px;margin:14px 0 2px">RAS pulses, against what a 4164 needs (RAS at least 150 ns, and still active 100 ns after CAS* falls)</h3>
+<table id="acc"></table>
+<p class="note">Simulated from schematic 1K00035 rev 10, sheet 2, with typical chip delays. The video RAM wait line and the RAM board's own logic are not simulated; the RAM board is reduced to one 4164's view of RAS and CAS*.</p>
+</section></main>
+<script>
+/*Z80CORE*/
+/*SIM*/
+</script>
+<script>
+const $ = id => document.getElementById(id), cv = $('cv'), cx = cv.getContext('2d');
+const SETS = {
+  'RAM timing': ['CPUPHI', 'MREQ*', 'RFSH*', 'ROMDEC*', 'REQ', 'CAE*', 'Q2', 'RAS', 'CAS*', 'RAS* at chip', 'DOUT'],
+  'Clock': ['OSC', '24MHZ', 'QA', 'QB', 'PHI*', 'PHI', 'CPUPHI', 'DOTCLK', '2MHZ', '1MHZ', 'DIVCLR*'],
+  'Decoding': ['CPUPHI', 'ADR15', 'ADR14', 'ADR13', 'MREQ*', 'RFSH*', 'REFRESH*', 'ROMSEL', 'ROMDEC*', 'VRAMDEC*', 'NOTRAM', 'REQ', 'RAMRQ', 'VRAMRQ'],
+  'I/O timing': ['CPUPHI', 'IORQ*', 'RD*', 'WR*', 'IOREQ', 'IOQ1', 'IOQ2', 'IOQ3', 'IOEND', 'IOWAIT*', 'WAIT*', '68ENABLE', 'IOLATE', 'IOCS*', 'IOW*/R'],
+  'Z80 pins': ['CPUPHI', 'M1*', 'MREQ*', 'RD*', 'WR*', 'IORQ*', 'RFSH*', 'WAIT*', 'ADR15', 'ADR14', 'ADR13'],
+};
+let board, shown = SETS['RAM timing'].slice(), view = { t0: 0, span: 4000 }, cur = { a: null, b: null }, RUN = 80000;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+for (const k in PROGRAMS) $('prog').add(new Option(PROGRAMS[k].name, k));
+$('prog').value = 'ram';
+
+function build() {
+  const stuck = {}; if ($('snet').value) stuck[$('snet').value] = +$('sval').value;
+  board = buildBoard(cyclesFor(Z80, $('prog').value, 60), { fault: $('fault').value, stuck });
+  board.sim.run(RUN);
+  chips(); table(); draw();
+}
+function chips() {
+  const by = {}, s = board.sim;
+  for (const n in s.nets) { const i = s.nets[n].info; if (!i || n === '+5') continue; (by[i.chip] = by[i.chip] || []).push(n); }
+  const order = Object.keys(by).sort((a, b) => (a === 'UD22' ? -1 : b === 'UD22' ? 1 : a.localeCompare(b, undefined, { numeric: true })));
+  let h = '';
+  for (const c of order) { h += `<h2>${c === 'UD22' ? 'UD22 (Z80A)' : c}</h2>`; for (const n of by[c]) { const i = s.nets[n].info;
+    h += `<label title="${(i.note || '').replace(/"/g, '&quot;')}"><input type="checkbox" data-n="${n}" ${shown.includes(n) ? 'checked' : ''}> ${n} <small>${i.pin !== '' && i.pin != null ? 'pin ' + i.pin : ''}</small></label>`; } }
+  $('chips').innerHTML = h;
+  if ($('snet').options.length === 1) for (const c of order) for (const n of by[c]) $('snet').add(new Option(`${n} (${c})`, n));
+}
+$('chips').addEventListener('change', e => { const n = e.target.dataset.n; if (!n) return; if (e.target.checked) shown.push(n); else shown = shown.filter(x => x !== n); draw(); });
+$('sets').innerHTML = Object.keys(SETS).map(k => `<button data-s="${k}">${k}</button>`).join('');
+$('sets').addEventListener('click', e => { const k = e.target.dataset.s; if (!k) return; shown = SETS[k].slice(); if (k === 'Clock') { view.span = 600; } chips(); draw(); });
+
+const LW = 150, ROW = 26, HEAD = 44;
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = HEAD + shown.length * ROW + 10;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + 'px'; cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const fg = css('--fg'), dim = css('--dim'), line = css('--line'), wave = css('--wave'), acc = css('--acc'), mark = css('--mark');
+  cx.clearRect(0, 0, W, H); cx.font = '12px system-ui,sans-serif'; cx.textBaseline = 'middle';
+  const X = t => LW + (t - view.t0) / view.span * (W - LW - 8), t1 = view.t0 + view.span;
+  // time grid
+  const steps = [10, 20, 50, 100, 250, 500, 1000, 2500, 5000, 10000], step = steps.find(s => view.span / s <= 12) || 20000;
+  cx.strokeStyle = line; cx.fillStyle = dim; cx.lineWidth = 1;
+  for (let t = Math.ceil(view.t0 / step) * step; t <= t1; t += step) { const x = Math.round(X(t)) + .5; cx.beginPath(); cx.moveTo(x, 30); cx.lineTo(x, H); cx.stroke(); cx.fillText(t >= 1000 ? (t / 1000).toFixed(step < 1000 ? 2 : 0) + ' µs' : t + ' ns', x + 3, 36); }
+  // what the Z80 is doing
+  const m = board.cpu.marks;
+  for (let i = 0; i < m.length; i++) { const a = m[i].t, b = i + 1 < m.length ? m[i + 1].t : RUN; if (b < view.t0 || a > t1 || m[i].k === 'ID') continue;
+    const xa = Math.max(LW, X(a)), xb = Math.min(W - 8, X(b)); if (xb - xa < 2) continue;
+    cx.fillStyle = mark; cx.fillRect(xa + 1, 6, xb - xa - 2, 20); cx.fillStyle = fg;
+    const lab = m[i].k + ' ' + (m[i].a & (m[i].k[0] === 'I' ? 0xFF : 0xFFFF)).toString(16).toUpperCase().padStart(m[i].k[0] === 'I' ? 2 : 4, '0') + (m[i].k === 'M1' ? ' + RF' : '');
+    if (cx.measureText(lab).width < xb - xa - 6) cx.fillText(lab, xa + 5, 16); }
+  cx.fillStyle = dim; cx.fillText('Z80 cycle', 8, 16);
+  // traces
+  shown.forEach((n, r) => {
+    const net = board.sim.nets[n]; if (!net) return; const y0 = HEAD + r * ROW, hi = y0 + 5, lo = y0 + ROW - 6, tr = net.tr;
+    cx.fillStyle = fg; cx.fillText(n, 8, y0 + ROW / 2 - 1); cx.fillStyle = dim;
+    const i0 = net.info; if (i0 && i0.chip) { cx.font = '10px system-ui,sans-serif'; cx.fillText(i0.chip + (i0.pin !== '' && i0.pin != null ? '.' + i0.pin : ''), 100, y0 + ROW / 2 - 1); cx.font = '12px system-ui,sans-serif'; }
+    cx.strokeStyle = line; cx.beginPath(); cx.moveTo(0, y0 + ROW - .5); cx.lineTo(W, y0 + ROW - .5); cx.stroke();
+    let a = 0, b = tr.length - 1; while (a < b) { const mid = (a + b + 1) >> 1; if (tr[mid][0] <= view.t0) a = mid; else b = mid - 1; }
+    cx.strokeStyle = n === 'RAS' || n === 'CAS*' || n === 'CAE*' ? acc : wave; cx.lineWidth = 1.5; cx.beginPath();
+    let v = tr[a][1]; cx.moveTo(LW, v ? hi : lo);
+    for (let i = a + 1; i < tr.length && tr[i][0] <= t1; i++) { const x = X(tr[i][0]); cx.lineTo(x, v ? hi : lo); v = tr[i][1]; cx.lineTo(x, v ? hi : lo); }
+    cx.lineTo(W - 8, v ? hi : lo); cx.stroke();
+  });
+  // cursors
+  for (const [k, col] of [['a', css('--hi')], ['b', css('--lo')]]) { const t = cur[k]; if (t == null || t < view.t0 || t > t1) continue; const x = X(t); cx.strokeStyle = col; cx.lineWidth = 1; cx.setLineDash([4, 3]); cx.beginPath(); cx.moveTo(x, 28); cx.lineTo(x, H); cx.stroke(); cx.setLineDash([]); cx.fillStyle = col; cx.fillText(k.toUpperCase(), x + 3, H - 6); }
+  const f = t => t == null ? '-' : t.toFixed(0) + ' ns';
+  $('read').innerHTML = `<span>Window <b>${view.t0.toFixed(0)} to ${t1.toFixed(0)} ns</b></span><span>Cursor A <b>${f(cur.a)}</b></span><span>Cursor B <b>${f(cur.b)}</b></span><span>B − A <b>${cur.a != null && cur.b != null ? (cur.b - cur.a).toFixed(0) + ' ns' : '-'}</b></span>`;
+}
+function table() {
+  const acc = board.ram.acc.filter(a => a.ras), rows = acc.slice(0, 40).map((a, i) => {
+    const kind = a.cas ? 'RAM access' : 'refresh', res = !a.cas ? (a.ras >= 150 ? ['ok', 'row refreshed'] : ['bad', 'too short to refresh the row']) : a.ok ? ['ok', 'chip selected: data read or written'] : ['bad', 'chip not selected: a read returns FFh'];
+    return `<tr class="acc" data-t="${a.t}"><td>${(a.t / 1000).toFixed(2)} µs</td><td>${kind}</td><td>${a.ras.toFixed(0)} ns</td><td>${a.cas ? a.rsh.toFixed(0) + ' ns' : ''}</td><td class="${res[0]}">${res[1]}</td></tr>`; });
+  $('acc').innerHTML = '<tr><th>At</th><th>Cycle</th><th>RAS width</th><th>RAS after CAS* falls</th><th>Result</th></tr>' + rows.join('');
+}
+$('acc').addEventListener('click', e => { const r = e.target.closest('tr.acc'); if (r) { view.t0 = +r.dataset.t - view.span * .25; draw(); } });
+function tAt(e) { const r = cv.getBoundingClientRect(); return view.t0 + (e.clientX - r.left - LW) / (r.width - LW - 8) * view.span; }
+let drag = null;
+cv.addEventListener('mousedown', e => { drag = { x: e.clientX, t0: view.t0, moved: false }; });
+window.addEventListener('mousemove', e => { if (!drag) return; const dx = e.clientX - drag.x; if (Math.abs(dx) > 3) drag.moved = true; if (drag.moved) { view.t0 = Math.max(0, drag.t0 - dx / (cv.clientWidth - LW - 8) * view.span); draw(); } });
+window.addEventListener('mouseup', e => { if (drag && !drag.moved && e.target === cv) { cur[e.shiftKey ? 'b' : 'a'] = Math.max(0, tAt(e)); draw(); } drag = null; });
+function zoom(f, at) { const t = at == null ? view.t0 + view.span / 2 : at, k = (t - view.t0) / view.span; view.span = Math.min(RUN, Math.max(100, view.span * f)); view.t0 = Math.max(0, t - k * view.span); draw(); }
+cv.addEventListener('wheel', e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.25 : 0.8, tAt(e)); }, { passive: false });
+$('zin').onclick = () => zoom(0.5); $('zout').onclick = () => zoom(2); $('fit').onclick = () => { view.t0 = 0; view.span = RUN; draw(); };
+$('nextacc').onclick = () => { const a = board.ram.acc.find(a => a.cas && a.t > view.t0 + view.span * .25 + 1); if (a) { view.t0 = Math.max(0, a.t - view.span * .25); draw(); } };
+for (const id of ['prog', 'fault', 'snet', 'sval']) $(id).onchange = build;
+window.addEventListener('resize', draw);
+build(); { const a = board.ram.acc.find(a => a.cas); if (a) view.t0 = Math.max(0, a.t - 1000); draw(); }
+window.__bench = { get board() { return board; }, view, draw };
+</script></body></html>

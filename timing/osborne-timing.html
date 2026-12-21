@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Osborne Executive timing bench</title>
+<style>
+:root{--bg:#f6f5f1;--panel:#fff;--fg:#1c1c1a;--dim:#6b6a65;--line:#d9d7cf;--hi:#0a7d33;--lo:#b3261e;--acc:#1f5fbf;--wave:#1c1c1a;--mark:#e9e6da}
+@media (prefers-color-scheme:dark){:root{--bg:#161614;--panel:#1f1f1c;--fg:#ecebe6;--dim:#9a988f;--line:#3a3934;--hi:#5fd08a;--lo:#ff8a80;--acc:#8ab4ff;--wave:#ecebe6;--mark:#2b2a26;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.4 system-ui,sans-serif}
+header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
+h1{font-size:15px;margin:0 8px 0 0}label{color:var(--dim)}select,button{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+button{cursor:pointer}main{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:calc(100vh - 54px)}
+@media (max-width:800px){main{grid-template-columns:1fr}}
+aside{border-right:1px solid var(--line);padding:10px;overflow:auto;max-height:calc(100vh - 54px)}
+aside h2{font-size:12px;margin:12px 0 4px;color:var(--dim);font-weight:600}aside label{display:block;color:var(--fg);padding:1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+aside small{color:var(--dim)}.sets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+section{padding:10px 14px;min-width:0}#wrap{background:var(--panel);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+canvas{display:block;width:100%;cursor:crosshair}#read{display:flex;flex-wrap:wrap;gap:6px 18px;padding:8px 2px;color:var(--dim)}#read b{color:var(--fg);font-weight:600}
+table{border-collapse:collapse;width:100%;margin-top:6px}th,td{text-align:left;padding:3px 8px;border-bottom:1px solid var(--line)}th{color:var(--dim);font-weight:600}
+tr.acc{cursor:pointer}.ok{color:var(--hi)}.bad{color:var(--lo)}p.note{color:var(--dim);max-width:70em}
+</style></head><body>
+<header><h1>Osborne Executive timing bench</h1>
+<span><label>Program </label><select id="prog"></select></span>
+<span><label>Fault </label><select id="fault"><option value="none">None (healthy board)</option><option value="ub24a-early">UB24 first half does not wait for its clock</option></select></span>
+<span><label>Stick </label><select id="snet"><option value="">no output</option></select> <select id="sval"><option value="0">low</option><option value="1">high</option></select></span>
+<span><button id="zin">Zoom in</button> <button id="zout">Zoom out</button> <button id="fit">Whole run</button> <button id="nextacc">Next RAM access</button></span>
+</header>
+<main><aside><div class="sets" id="sets"></div><div id="chips"></div></aside>
+<section><div id="wrap"><canvas id="cv" height="400"></canvas></div>
+<div id="read"></div>
+<p class="note">Drag to move, wheel to zoom. Click sets cursor A, Shift+click sets cursor B. Each trace is one chip output, named with its chip and pin. The top lane shows what the Z80 is doing: M1 = opcode fetch, RF = refresh, MR/MW = memory read/write, IR/IW = port read/write, with the address.</p>
+<h3 style="font-size:13px;margin:14px 0 2px">RAS pulses, against what a 4164 needs (RAS at least 150 ns, and still active 100 ns after CAS* falls)</h3>
+<table id="acc"></table>
+<p class="note">Simulated from schematic 1K00035 rev 10, sheet 2, with typical chip delays. The video RAM wait line and the RAM board's own logic are not simulated; the RAM board is reduced to one 4164's view of RAS and CAS*.</p>
+</section></main>
+<script>
+// ---- Z80 CPU core with machine-cycle bus logging ----
+const FS = 0x80, FZ = 0x40, F5 = 0x20, FH = 0x10, F3 = 0x08, FPV = 0x04, FN = 0x02, FC = 0x01;
+const SZ53 = new Uint8Array(256), SZ53P = new Uint8Array(256);
+for (let i = 0; i < 256; i++) {
+  SZ53[i] = (i & 0xA8) | (i ? 0 : FZ);
+  let p = i; p ^= p >> 4; p ^= p >> 2; p ^= p >> 1;
+  SZ53P[i] = SZ53[i] | ((p & 1) ? 0 : FPV);
+}
+const sgn = v => (v & 0x80) ? v - 256 : v;
+
+class Z80 {
+  constructor(bus) {
+    this.bus = bus;
+    this.log = true;
+    this.cyc = [];
+    this.nmiPending = false;
+    this.intLine = false;
+    this.intVector = 0xFF;
+    this.reset();
+  }
+  reset() {
+    this.a = 0xFF; this.f = 0xFF; this.b = this.c = this.d = this.e = this.h = this.l = 0;
+    this.wz = 0; this.q = 0;      // the two internal registers that leak into the undocumented flags (see step)
+    this.a_ = this.f_ = this.b_ = this.c_ = this.d_ = this.e_ = this.h_ = this.l_ = 0;
+    this.ix = this.iy = 0xFFFF; this.sp = 0xFFFF; this.pc = 0; this.i = 0; this.r = 0;
+    this.iff1 = this.iff2 = 0; this.im = 0; this.halted = false; this.eiDelay = false;
+    this.nmiPending = false;
+  }
+  snapshot() {
+    const s = {};
+    for (const k of ['a','f','b','c','d','e','h','l','a_','f_','b_','c_','d_','e_','h_','l_','ix','iy','sp','pc','i','r','iff1','iff2','im','halted','wz','q']) s[k] = this[k];
+    return s;
+  }
+  // pairs
+  get bc() { return (this.b << 8) | this.c; } set bc(v) { this.b = (v >> 8) & 0xFF; this.c = v & 0xFF; }
+  get de() { return (this.d << 8) | this.e; } set de(v) { this.d = (v >> 8) & 0xFF; this.e = v & 0xFF; }
+  get hl() { return (this.h << 8) | this.l; } set hl(v) { this.h = (v >> 8) & 0xFF; this.l = v & 0xFF; }
+  get af() { return (this.a << 8) | this._f; } set af(v) { this.a = (v >> 8) & 0xFF; this._f = v & 0xFF; }      // (POP AF does not count as changing the flags)
+  get f() { return this._f; } set f(v) { this._f = v; this.fch = true; }
+
+  // ---- bus cycles ----
+  fetch() {
+    // bus.fetch (optional) lets a machine change what an opcode fetch returns, e.g. the ZX80 forcing NOPs
+    const a = this.pc, v = this.bus.fetch ? this.bus.fetch(a) : this.bus.read(a);
+    if (this.log) this.cyc.push({ k: 'M1', a, d: v, rf: (this.i << 8) | this.r });
+    this.pc = (a + 1) & 0xFFFF;
+    this.r = (this.r & 0x80) | ((this.r + 1) & 0x7F);
+    return v;
+  }
+  mr(a) { a &= 0xFFFF; const v = this.bus.read(a); if (this.log) this.cyc.push({ k: 'MR', a, d: v }); return v; }
+  mw(a, v) { a &= 0xFFFF; v &= 0xFF; this.bus.write(a, v); if (this.log) this.cyc.push({ k: 'MW', a, d: v }); }
+  imm() { const v = this.mr(this.pc); this.pc = (this.pc + 1) & 0xFFFF; return v; }
+  imm16() { const lo = this.imm(); return (this.imm() << 8) | lo; }
+  idle(n) { if (this.log) this.cyc.push({ k: 'ID', n }); }
+  ioIn(p) { p &= 0xFFFF; const v = this.bus.input(p) & 0xFF; if (this.log) this.cyc.push({ k: 'IR', a: p, d: v }); return v; }
+  ioOut(p, v) { p &= 0xFFFF; v &= 0xFF; this.bus.output(p, v); if (this.log) this.cyc.push({ k: 'IW', a: p, d: v }); }
+  push(v) { this.sp = (this.sp - 1) & 0xFFFF; this.mw(this.sp, v >> 8); this.sp = (this.sp - 1) & 0xFFFF; this.mw(this.sp, v); }
+  pop() { const lo = this.mr(this.sp); this.sp = (this.sp + 1) & 0xFFFF; const hi = this.mr(this.sp); this.sp = (this.sp + 1) & 0xFFFF; return (hi << 8) | lo; }
+
+  // ---- register access with IX/IY substitution ----
+  getR(i, xy) {
+    switch (i) {
+      case 0: return this.b; case 1: return this.c; case 2: return this.d; case 3: return this.e;
+      case 4: return xy === 1 ? this.ix >> 8 : xy === 2 ? this.iy >> 8 : this.h;
+      case 5: return xy === 1 ? this.ix & 0xFF : xy === 2 ? this.iy & 0xFF : this.l;
+      case 7: return this.a;
+    }
+  }
+  setR(i, v, xy) {
+    v &= 0xFF;
+    switch (i) {
+      case 0: this.b = v; break; case 1: this.c = v; break; case 2: this.d = v; break; case 3: this.e = v; break;
+      case 4: if (xy === 1) this.ix = (this.ix & 0xFF) | (v << 8); else if (xy === 2) this.iy = (this.iy & 0xFF) | (v << 8); else this.h = v; break;
+      case 5: if (xy === 1) this.ix = (this.ix & 0xFF00) | v; else if (xy === 2) this.iy = (this.iy & 0xFF00) | v; else this.l = v; break;
+      case 7: this.a = v; break;
+    }
+  }
+  getHL(xy) { return xy === 1 ? this.ix : xy === 2 ? this.iy : this.hl; }
+  setHL(v, xy) { v &= 0xFFFF; if (xy === 1) this.ix = v; else if (xy === 2) this.iy = v; else this.hl = v; }
+  getRP(p, xy) { return p === 0 ? this.bc : p === 1 ? this.de : p === 2 ? this.getHL(xy) : this.sp; }
+  setRP(p, v, xy) { v &= 0xFFFF; if (p === 0) this.bc = v; else if (p === 1) this.de = v; else if (p === 2) this.setHL(v, xy); else this.sp = v; }
+  getRP2(p, xy) { return p === 3 ? this.af : this.getRP(p, xy); }
+  setRP2(p, v, xy) { if (p === 3) this.af = v & 0xFFFF; else this.setRP(p, v, xy); }
+  idxAddr(xy) {
+    if (!xy) return this.hl;
+    const d = sgn(this.imm()); this.idle(5);
+    return (this.wz = ((xy === 1 ? this.ix : this.iy) + d) & 0xFFFF);
+  }
+  cond(y) {
+    const f = this.f;
+    switch (y) {
+      case 0: return !(f & FZ); case 1: return !!(f & FZ); case 2: return !(f & FC); case 3: return !!(f & FC);
+      case 4: return !(f & FPV); case 5: return !!(f & FPV); case 6: return !(f & FS); case 7: return !!(f & FS);
+    }
+  }
+
+  // ---- ALU ----
+  add8(v, cy) {
+    const a = this.a, r = a + v + cy, r8 = r & 0xFF;
+    this.f = SZ53[r8] | ((a ^ v ^ r) & FH) | ((~(a ^ v) & (a ^ r) & 0x80) ? FPV : 0) | ((r >> 8) & FC);
+    this.a = r8;
+  }
+  sub8(v, cy, store) {
+    const a = this.a, r = a - v - cy, r8 = r & 0xFF;
+    const f = (r8 & 0x80) | (r8 ? 0 : FZ) | FN | ((a ^ v ^ r) & FH) | (((a ^ v) & (a ^ r) & 0x80) ? FPV : 0) | ((r & 0x100) ? FC : 0);
+    if (store) { this.f = f | (r8 & 0x28); this.a = r8; } else this.f = f | (v & 0x28);
+  }
+  alu(op, v) {
+    switch (op) {
+      case 0: this.add8(v, 0); break;
+      case 1: this.add8(v, this.f & FC); break;
+      case 2: this.sub8(v, 0, true); break;
+      case 3: this.sub8(v, this.f & FC, true); break;
+      case 4: this.a &= v; this.f = SZ53P[this.a] | FH; break;
+      case 5: this.a ^= v; this.f = SZ53P[this.a]; break;
+      case 6: this.a |= v; this.f = SZ53P[this.a]; break;
+      case 7: this.sub8(v, 0, false); break;
+    }
+  }
+  inc8(v) { const r = (v + 1) & 0xFF; this.f = (this.f & FC) | SZ53[r] | ((r & 0x0F) ? 0 : FH) | (r === 0x80 ? FPV : 0); return r; }
+  dec8(v) { const r = (v - 1) & 0xFF; this.f = (this.f & FC) | FN | SZ53[r] | ((v & 0x0F) ? 0 : FH) | (v === 0x80 ? FPV : 0); return r; }
+  rot(op, v) {
+    let r, c;
+    switch (op) {
+      case 0: c = v >> 7; r = ((v << 1) | c) & 0xFF; break;
+      case 1: c = v & 1; r = (v >> 1) | (c << 7); break;
+      case 2: c = v >> 7; r = ((v << 1) | (this.f & FC)) & 0xFF; break;
+      case 3: c = v & 1; r = (v >> 1) | ((this.f & FC) << 7); break;
+      case 4: c = v >> 7; r = (v << 1) & 0xFF; break;
+      case 5: c = v & 1; r = (v >> 1) | (v & 0x80); break;
+      case 6: c = v >> 7; r = ((v << 1) | 1) & 0xFF; break;
+      case 7: c = v & 1; r = v >> 1; break;
+    }
+    this.f = SZ53P[r] | c;
+    return r;
+  }
+  bit(y, v, src35) {
+    const t = v & (1 << y);
+    this.f = (this.f & FC) | FH | (t ? 0 : (FZ | FPV)) | (t & 0x80) | (src35 & 0x28);
+  }
+  add16(a, v) {
+    const r = a + v;
+    this.f = (this.f & (FS | FZ | FPV)) | (((a ^ v ^ r) >> 8) & FH) | ((r >> 8) & 0x28) | ((r >> 16) & FC);
+    return r & 0xFFFF;
+  }
+  adc16(v) {
+    const a = this.hl, r = a + v + (this.f & FC), r16 = r & 0xFFFF;
+    this.f = ((r16 >> 8) & 0xA8) | (r16 ? 0 : FZ) | (((a ^ v ^ r) >> 8) & FH) | ((~(a ^ v) & (a ^ r) & 0x8000) ? FPV : 0) | ((r >> 16) & FC);
+    this.hl = r16;
+  }
+  sbc16(v) {
+    const a = this.hl, r = a - v - (this.f & FC), r16 = r & 0xFFFF;
+    this.f = ((r16 >> 8) & 0xA8) | (r16 ? 0 : FZ) | (((a ^ v ^ r) >> 8) & FH) | (((a ^ v) & (a ^ r) & 0x8000) ? FPV : 0) | FN | ((r & 0x10000) ? FC : 0);
+    this.hl = r16;
+  }
+  daa() {
+    const a = this.a, f = this.f;
+    let corr = 0, c = f & FC;
+    if ((f & FH) || (a & 0x0F) > 9) corr |= 0x06;
+    if (c || a > 0x99) { corr |= 0x60; c = FC; }
+    let r, h;
+    if (f & FN) { h = ((f & FH) && (a & 0x0F) < 6) ? FH : 0; r = (a - corr) & 0xFF; }
+    else { h = ((a & 0x0F) > 9) ? FH : 0; r = (a + corr) & 0xFF; }
+    this.a = r; this.f = SZ53P[r] | h | (f & FN) | c;
+  }
+
+  // ---- one instruction (or interrupt response); returns machine-cycle log ----
+  step() {
+    this.cyc = [];
+    const blockInt = this.eiDelay; this.eiDelay = false;
+    if (this.nmiPending) {
+      this.nmiPending = false; this.halted = false;
+      this.iff1 = 0;
+      const a = this.pc, v = this.bus.read(a);
+      if (this.log) this.cyc.push({ k: 'M1', a, d: v, rf: (this.i << 8) | this.r });
+      this.r = (this.r & 0x80) | ((this.r + 1) & 0x7F);
+      this.idle(1); this.push(this.pc); this.pc = this.wz = 0x0066; this.q = 0;
+      this.lastEvent = 'NMI';
+      return this.cyc;
+    }
+    if (this.intLine && this.iff1 && !blockInt) {
+      this.halted = false; this.iff1 = this.iff2 = 0;
+      const vec = this.intVector & 0xFF;
+      if (this.log) this.cyc.push({ k: 'IA', a: this.pc, d: vec, rf: (this.i << 8) | this.r });
+      this.r = (this.r & 0x80) | ((this.r + 1) & 0x7F);
+      this.idle(1);
+      if (this.im === 2) {
+        this.push(this.pc);
+        const t = (this.i << 8) | vec;
+        const lo = this.mr(t), hi = this.mr(t + 1);
+        this.pc = (hi << 8) | lo;
+      } else if (this.im === 1) {
+        this.push(this.pc); this.pc = 0x0038;
+      } else {
+        // IM 0: supports an RST opcode placed on the data bus
+        this.push(this.pc); this.pc = ((vec & 0xC7) === 0xC7) ? (vec & 0x38) : 0x0038;
+      }
+      this.wz = this.pc; this.q = 0;
+      this.lastEvent = 'INT';
+      return this.cyc;
+    }
+    this.lastEvent = null;
+    if (this.halted) {
+      const a = this.pc, v = this.bus.read(a);
+      if (this.log) this.cyc.push({ k: 'M1', a, d: v, rf: (this.i << 8) | this.r, halt: true });
+      this.r = (this.r & 0x80) | ((this.r + 1) & 0x7F);
+      return this.cyc;
+    }
+    // Q is a copy of the flags when the last instruction changed them and 0 when it did not: SCF and CCF show it.
+    // WZ (also called MEMPTR) is the processor's scratch address register: BIT n,(HL) shows its high byte.
+    this.fch = false;
+    let op = this.fetch(), xy = 0;
+    while (op === 0xDD || op === 0xFD) { xy = op === 0xDD ? 1 : 2; this.q = 0; op = this.fetch(); }      // (a prefix counts as an instruction that leaves the flags alone)
+    if (op === 0xCB) {
+      if (xy) {
+        const base = xy === 1 ? this.ix : this.iy;
+        const addr = this.wz = (base + sgn(this.imm())) & 0xFFFF;
+        const o = this.mr(this.pc); this.pc = (this.pc + 1) & 0xFFFF; this.idle(2);
+        this.execCBIdx(o, addr);
+      } else this.execCB(this.fetch());
+    } else if (op === 0xED) this.execED(this.fetch());
+    else this.execMain(op, xy);
+    this.q = this.fch ? this._f : 0;
+    return this.cyc;
+  }
+
+  execMain(op, xy) {
+    const x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+    if (x === 0) {
+      switch (z) {
+        case 0:
+          if (y === 0) {}
+          else if (y === 1) { let t = this.a; this.a = this.a_; this.a_ = t; t = this._f; this._f = this.f_; this.f_ = t; }
+          else if (y === 2) { this.idle(1); const d = sgn(this.imm()); this.b = (this.b - 1) & 0xFF; if (this.b) { this.idle(5); this.pc = this.wz = (this.pc + d) & 0xFFFF; } }
+          else if (y === 3) { const d = sgn(this.imm()); this.idle(5); this.pc = this.wz = (this.pc + d) & 0xFFFF; }
+          else { const d = sgn(this.imm()); if (this.cond(y - 4)) { this.idle(5); this.pc = this.wz = (this.pc + d) & 0xFFFF; } }
+          break;
+        case 1:
+          if (!q) this.setRP(p, this.imm16(), xy);
+          else { this.idle(7); const hl = this.getHL(xy); this.wz = (hl + 1) & 0xFFFF; this.setHL(this.add16(hl, this.getRP(p, xy)), xy); }
+          break;
+        case 2: {
+          if (!q) {
+            if (p === 0) { this.mw(this.bc, this.a); this.wz = this.a << 8 | ((this.c + 1) & 0xFF); }
+            else if (p === 1) { this.mw(this.de, this.a); this.wz = this.a << 8 | ((this.e + 1) & 0xFF); }
+            else if (p === 2) { const n = this.imm16(), v = this.getHL(xy); this.mw(n, v & 0xFF); this.mw(n + 1, v >> 8); this.wz = (n + 1) & 0xFFFF; }
+            else { const n = this.imm16(); this.mw(n, this.a); this.wz = this.a << 8 | ((n + 1) & 0xFF); }
+          } else {
+            if (p === 0) { this.a = this.mr(this.bc); this.wz = (this.bc + 1) & 0xFFFF; }
+            else if (p === 1) { this.a = this.mr(this.de); this.wz = (this.de + 1) & 0xFFFF; }
+            else if (p === 2) { const n = this.imm16(); const lo = this.mr(n), hi = this.mr(n + 1); this.setHL((hi << 8) | lo, xy); this.wz = (n + 1) & 0xFFFF; }
+            else { const n = this.imm16(); this.a = this.mr(n); this.wz = (n + 1) & 0xFFFF; }
+          }
+          break;
+        }
+        case 3: this.idle(2); this.setRP(p, this.getRP(p, xy) + (q ? -1 : 1), xy); break;
+        case 4: case 5: {
+          if (y === 6) { const ad = this.idxAddr(xy); const v = this.mr(ad); this.idle(1); this.mw(ad, z === 4 ? this.inc8(v) : this.dec8(v)); }
+          else { const v = this.getR(y, xy); this.setR(y, z === 4 ? this.inc8(v) : this.dec8(v), xy); }
+          break;
+        }
+        case 6:
+          if (y === 6) {
+            if (xy) { const d = sgn(this.imm()); const n = this.imm(); this.idle(2); this.mw(this.wz = ((xy === 1 ? this.ix : this.iy) + d) & 0xFFFF, n); }
+            else this.mw(this.hl, this.imm());
+          } else this.setR(y, this.imm(), xy);
+          break;
+        case 7: {
+          const a = this.a, f = this.f;
+          switch (y) {
+            case 0: this.a = ((a << 1) | (a >> 7)) & 0xFF; this.f = (f & (FS | FZ | FPV)) | (this.a & 0x28) | (a >> 7); break;
+            case 1: this.a = ((a >> 1) | (a << 7)) & 0xFF; this.f = (f & (FS | FZ | FPV)) | (this.a & 0x28) | (a & 1); break;
+            case 2: this.a = ((a << 1) | (f & FC)) & 0xFF; this.f = (f & (FS | FZ | FPV)) | (this.a & 0x28) | (a >> 7); break;
+            case 3: this.a = ((a >> 1) | ((f & FC) << 7)) & 0xFF; this.f = (f & (FS | FZ | FPV)) | (this.a & 0x28) | (a & 1); break;
+            case 4: this.daa(); break;
+            case 5: this.a = a ^ 0xFF; this.f = (f & (FS | FZ | FPV | FC)) | FH | FN | (this.a & 0x28); break;
+            case 6: this.f = (f & (FS | FZ | FPV)) | FC | (((this.q ^ f) | a) & 0x28); break;      // SCF, CCF: bits 3 and 5 come from A, and also from the old flags if the last instruction left them alone
+            case 7: this.f = (f & (FS | FZ | FPV)) | ((f & FC) ? FH : FC) | (((this.q ^ f) | a) & 0x28); break;
+          }
+          break;
+        }
+      }
+    } else if (x === 1) {
+      if (y === 6 && z === 6) { this.halted = true; }
+      else if (y === 6) { const ad = this.idxAddr(xy); this.mw(ad, this.getR(z, 0)); }
+      else if (z === 6) { const ad = this.idxAddr(xy); this.setR(y, this.mr(ad), 0); }
+      else this.setR(y, this.getR(z, xy), xy);
+    } else if (x === 2) {
+      this.alu(y, z === 6 ? this.mr(this.idxAddr(xy)) : this.getR(z, xy));
+    } else {
+      switch (z) {
+        case 0: this.idle(1); if (this.cond(y)) this.pc = this.wz = this.pop(); break;
+        case 1:
+          if (!q) this.setRP2(p, this.pop(), xy);
+          else if (p === 0) this.pc = this.wz = this.pop();
+          else if (p === 1) {
+            let t;
+            t = this.b; this.b = this.b_; this.b_ = t; t = this.c; this.c = this.c_; this.c_ = t;
+            t = this.d; this.d = this.d_; this.d_ = t; t = this.e; this.e = this.e_; this.e_ = t;
+            t = this.h; this.h = this.h_; this.h_ = t; t = this.l; this.l = this.l_; this.l_ = t;
+          }
+          else if (p === 2) this.pc = this.getHL(xy);
+          else { this.idle(2); this.sp = this.getHL(xy); }
+          break;
+        case 2: { const n = this.wz = this.imm16(); if (this.cond(y)) this.pc = n; break; }
+        case 3:
+          switch (y) {
+            case 0: this.pc = this.wz = this.imm16(); break;
+            case 2: { const n = this.imm(); this.ioOut((this.a << 8) | n, this.a); this.wz = this.a << 8 | ((n + 1) & 0xFF); break; }
+            case 3: { const n = this.imm(), p = (this.a << 8) | n; this.a = this.ioIn(p); this.wz = (p + 1) & 0xFFFF; break; }
+            case 4: {
+              const lo = this.mr(this.sp), hi = this.mr(this.sp + 1); this.idle(1);
+              const v = this.getHL(xy); this.mw(this.sp + 1, v >> 8); this.mw(this.sp, v & 0xFF); this.idle(2);
+              this.setHL(this.wz = (hi << 8) | lo, xy); break;
+            }
+            case 5: { const t = this.de; this.de = this.hl; this.hl = t; break; }
+            case 6: this.iff1 = this.iff2 = 0; break;
+            case 7: this.iff1 = this.iff2 = 1; this.eiDelay = true; break;
+          }
+          break;
+        case 4: { const n = this.wz = this.imm16(); if (this.cond(y)) { this.idle(1); this.push(this.pc); this.pc = n; } break; }
+        case 5:
+          if (!q) { this.idle(1); this.push(this.getRP2(p, xy)); }
+          else if (p === 0) { const n = this.wz = this.imm16(); this.idle(1); this.push(this.pc); this.pc = n; }
+          break;
+        case 6: this.alu(y, this.imm()); break;
+        case 7: this.idle(1); this.push(this.pc); this.pc = this.wz = y << 3; break;
+      }
+    }
+  }
+
+  execCB(op) {
+    const x = op >> 6, y = (op >> 3) & 7, z = op & 7;
+    if (z === 6) {
+      const ad = this.hl, v = this.mr(ad); this.idle(1);
+      if (x === 1) { this.bit(y, v, this.wz >> 8); return; }      // BIT n,(HL): bits 3 and 5 are WZ's
+      this.mw(ad, x === 0 ? this.rot(y, v) : x === 2 ? v & ~(1 << y) : v | (1 << y));
+      return;
+    }
+    const v = this.getR(z, 0);
+    if (x === 0) this.setR(z, this.rot(y, v), 0);
+    else if (x === 1) this.bit(y, v, v);
+    else if (x === 2) this.setR(z, v & ~(1 << y), 0);
+    else this.setR(z, v | (1 << y), 0);
+  }
+  execCBIdx(op, ad) {
+    const x = op >> 6, y = (op >> 3) & 7, z = op & 7;
+    const v = this.mr(ad); this.idle(1);
+    if (x === 1) { this.bit(y, v, ad >> 8); return; }
+    const r = x === 0 ? this.rot(y, v) : x === 2 ? v & ~(1 << y) : v | (1 << y);
+    this.mw(ad, r);
+    if (z !== 6) this.setR(z, r, 0);
+  }
+
+  execED(op) {
+    const x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+    if (x === 1) {
+      switch (z) {
+        case 0: { const v = this.ioIn(this.bc); this.wz = (this.bc + 1) & 0xFFFF; this.f = (this.f & FC) | SZ53P[v]; if (y !== 6) this.setR(y, v, 0); break; }
+        case 1: this.ioOut(this.bc, y === 6 ? 0 : this.getR(y, 0)); this.wz = (this.bc + 1) & 0xFFFF; break;
+        case 2: this.idle(7); this.wz = (this.hl + 1) & 0xFFFF; if (!q) this.sbc16(this.getRP(p, 0)); else this.adc16(this.getRP(p, 0)); break;
+        case 3: {
+          const n = this.imm16(); this.wz = (n + 1) & 0xFFFF;
+          if (!q) { const v = this.getRP(p, 0); this.mw(n, v & 0xFF); this.mw(n + 1, v >> 8); }
+          else { const lo = this.mr(n), hi = this.mr(n + 1); this.setRP(p, (hi << 8) | lo, 0); }
+          break;
+        }
+        case 4: { const v = this.a; this.a = 0; this.sub8(v, 0, true); break; }
+        case 5: this.pc = this.wz = this.pop(); this.iff1 = this.iff2; break;
+        case 6: this.im = [0, 0, 1, 2, 0, 0, 1, 2][y]; break;
+        case 7:
+          switch (y) {
+            case 0: this.idle(1); this.i = this.a; break;
+            case 1: this.idle(1); this.r = this.a; break;
+            case 2: this.idle(1); this.a = this.i; this.f = (this.f & FC) | SZ53[this.a] | (this.iff2 ? FPV : 0); break;
+            case 3: this.idle(1); this.a = this.r; this.f = (this.f & FC) | SZ53[this.a] | (this.iff2 ? FPV : 0); break;
+            case 4: { const v = this.mr(this.hl); this.wz = (this.hl + 1) & 0xFFFF; this.idle(4); this.mw(this.hl, ((this.a << 4) | (v >> 4)) & 0xFF); this.a = (this.a & 0xF0) | (v & 0x0F); this.f = (this.f & FC) | SZ53P[this.a]; break; }
+            case 5: { const v = this.mr(this.hl); this.wz = (this.hl + 1) & 0xFFFF; this.idle(4); this.mw(this.hl, ((v << 4) | (this.a & 0x0F)) & 0xFF); this.a = (this.a & 0xF0) | (v >> 4); this.f = (this.f & FC) | SZ53P[this.a]; break; }
+          }
+          break;
+      }
+    } else if (x === 2 && z <= 3 && y >= 4) {
+      // The block instructions. When one of the repeating ones goes round again (it does so by stepping PC back over
+      // itself) bits 3 and 5 of the flags are taken from the high byte of PC, and WZ is left at PC + 1.
+      const inc = (y & 1) ? -1 : 1, rep = y >= 6;
+      const again = () => { this.idle(5); this.pc = (this.pc - 2) & 0xFFFF; this.wz = (this.pc + 1) & 0xFFFF; this._f = (this._f & ~0x28) | ((this.pc >> 8) & 0x28); };
+      if (z === 0) { // LDI/LDD/LDIR/LDDR
+        const v = this.mr(this.hl); this.mw(this.de, v); this.idle(2);
+        this.hl = this.hl + inc; this.de = this.de + inc; this.bc = this.bc - 1;
+        const n = (v + this.a) & 0xFF;
+        this.f = (this.f & (FS | FZ | FC)) | (this.bc ? FPV : 0) | (n & F3) | ((n & 0x02) ? F5 : 0);
+        if (rep && this.bc) again();
+      } else if (z === 1) { // CPI/CPD/CPIR/CPDR
+        const v = this.mr(this.hl); this.idle(5);
+        const r = (this.a - v) & 0xFF, h = (this.a ^ v ^ r) & FH;
+        this.hl = this.hl + inc; this.bc = this.bc - 1; this.wz = (this.wz + inc) & 0xFFFF;
+        const n = (r - (h ? 1 : 0)) & 0xFF;
+        this.f = (this.f & FC) | FN | (r & 0x80) | (r ? 0 : FZ) | h | (this.bc ? FPV : 0) | (n & F3) | ((n & 0x02) ? F5 : 0);
+        if (rep && this.bc && r) again();
+      } else {
+        // The I/O ones: S, Z and bits 3 and 5 come from B after it is counted down, N is bit 7 of the byte moved, and
+        // H and C are the carry of that byte added to a second number: C + 1 or C - 1 for the inputs, L (after HL
+        // has moved) for the outputs. P/V is the parity of the low three bits of that sum, exclusive-or B.
+        let v, k;
+        if (z === 2) { // INI/IND/INIR/INDR
+          this.idle(1); v = this.ioIn(this.bc); this.wz = (this.bc + inc) & 0xFFFF; this.mw(this.hl, v);
+          this.b = (this.b - 1) & 0xFF; this.hl = this.hl + inc; k = v + ((this.c + inc) & 0xFF);
+        } else { // OUTI/OUTD/OTIR/OTDR
+          this.idle(1); v = this.mr(this.hl); this.b = (this.b - 1) & 0xFF;
+          this.ioOut(this.bc, v); this.hl = this.hl + inc; this.wz = (this.bc + inc) & 0xFFFF; k = v + this.l;
+        }
+        const b = this.b, par = x => SZ53P[x & 0xFF] & FPV;
+        let f = SZ53[b] | ((v & 0x80) ? FN : 0) | (k > 255 ? FH | FC : 0) | par((k & 7) ^ b);
+        if (rep && b) {
+          // going round again changes P/V, and H when there was a carry, as well as bits 3 and 5
+          if (f & FC) { if (v & 0x80) { f ^= par((b - 1) & 7) ^ FPV; f = (f & ~FH) | ((b & 0x0F) === 0x00 ? FH : 0); } else { f ^= par((b + 1) & 7) ^ FPV; f = (f & ~FH) | ((b & 0x0F) === 0x0F ? FH : 0); } }
+          else f ^= par(b & 7) ^ FPV;
+          this.f = f; again();
+        } else this.f = f;
+      }
+    }
+    // all other ED opcodes behave as an 8-T NOP
+  }
+}
+
+// ---- Disassembler ----
+const DR = ['B', 'C', 'D', 'E', 'H', 'L', '(HL)', 'A'];
+const DRP = ['BC', 'DE', 'HL', 'SP'], DRP2 = ['BC', 'DE', 'HL', 'AF'];
+const DCC = ['NZ', 'Z', 'NC', 'C', 'PO', 'PE', 'P', 'M'];
+const DALU = ['ADD A,', 'ADC A,', 'SUB ', 'SBC A,', 'AND ', 'XOR ', 'OR ', 'CP '];
+const DROT = ['RLC', 'RRC', 'RL', 'RR', 'SLA', 'SRA', 'SLL', 'SRL'];
+const DBLK = [['LDI', 'CPI', 'INI', 'OUTI'], ['LDD', 'CPD', 'IND', 'OUTD'], ['LDIR', 'CPIR', 'INIR', 'OTIR'], ['LDDR', 'CPDR', 'INDR', 'OTDR']];
+const h2 = v => v.toString(16).toUpperCase().padStart(2, '0');
+const h4 = v => v.toString(16).toUpperCase().padStart(4, '0');
+
+// rec: optional array; when given, operands become placeholders ({n} {nn} {d} {e})
+// and every byte read is recorded with its role (used to build the assembler's table).
+function disasm(read, addr, rec) {
+  let pc = addr, kind = 'fix';
+  const rd = () => { const v = read(pc & 0xFFFF); if (rec) rec.push(kind === 'fix' ? v : kind); pc++; return v; };
+  const as = (k, f) => { kind = k; const v = f(); kind = 'fix'; return v; };
+  const n8 = () => rec ? (as('n', rd), '{n}') : h2(rd()) + 'h';
+  const n16 = () => { if (rec) { as('nl', rd); as('nh', rd); return '{nn}'; } const lo = rd(); return h4((rd() << 8) | lo) + 'h'; };
+  let op = rd(), xy = 0, text;
+  while ((op === 0xDD || op === 0xFD) && pc - addr < 4) { xy = op === 0xDD ? 1 : 2; op = rd(); }
+  const IX = ['HL', 'IX', 'IY'][xy];
+  const disp = () => { if (rec) { as('d', rd); return '(' + IX + '+{d})'; } const d = sgn(rd()); return '(' + IX + (d < 0 ? '-' : '+') + h2(Math.abs(d)) + 'h)'; };
+  const reg = (i, allowIdx) => {
+    if (i === 6) return xy ? disp() : '(HL)';
+    if (allowIdx && xy && i === 4) return IX + 'H';
+    if (allowIdx && xy && i === 5) return IX + 'L';
+    return DR[i];
+  };
+  const rp = p => p === 2 ? IX : DRP[p];
+  const x = op >> 6, y = (op >> 3) & 7, z = op & 7, p = y >> 1, q = y & 1;
+  if (op === 0xCB) {
+    let dstr = '', o;
+    if (xy) { dstr = disp(); o = rd(); } else o = rd();
+    const cx = o >> 6, cy = (o >> 3) & 7, cz = o & 7;
+    const target = xy ? dstr : DR[cz];
+    const tail = (xy && cz !== 6 && cx !== 1) ? ',' + DR[cz] : '';
+    if (cx === 0) text = DROT[cy] + ' ' + target + tail;
+    else text = ['', 'BIT', 'RES', 'SET'][cx] + ' ' + cy + ',' + target + tail;
+  } else if (op === 0xED) {
+    const o = rd(), ex = o >> 6, ey = (o >> 3) & 7, ez = o & 7, ep = ey >> 1, eq = ey & 1;
+    if (ex === 1) {
+      switch (ez) {
+        case 0: text = ey === 6 ? 'IN (C)' : 'IN ' + DR[ey] + ',(C)'; break;
+        case 1: text = ey === 6 ? 'OUT (C),0' : 'OUT (C),' + DR[ey]; break;
+        case 2: text = (eq ? 'ADC' : 'SBC') + ' HL,' + DRP[ep]; break;
+        case 3: text = eq ? 'LD ' + DRP[ep] + ',(' + n16() + ')' : 'LD (' + n16() + '),' + DRP[ep]; break;
+        case 4: text = 'NEG'; break;
+        case 5: text = ey === 1 ? 'RETI' : 'RETN'; break;
+        case 6: text = 'IM ' + [0, 0, 1, 2, 0, 0, 1, 2][ey]; break;
+        case 7: text = ['LD I,A', 'LD R,A', 'LD A,I', 'LD A,R', 'RRD', 'RLD', 'NOP', 'NOP'][ey]; break;
+      }
+    } else if (ex === 2 && ez <= 3 && ey >= 4) text = DBLK[ey - 4][ez];
+    else text = 'NOP*';
+  } else if (x === 0) {
+    switch (z) {
+      case 0: {
+        if (y === 0) text = 'NOP';
+        else if (y === 1) text = "EX AF,AF'";
+        else { const d = sgn(rec ? as('e', rd) : rd()); const t = rec ? '{e}' : h4((pc + d) & 0xFFFF) + 'h';
+          text = y === 2 ? 'DJNZ ' + t : y === 3 ? 'JR ' + t : 'JR ' + DCC[y - 4] + ',' + t; }
+        break;
+      }
+      case 1: text = q ? 'ADD ' + IX + ',' + rp(p) : 'LD ' + rp(p) + ',' + n16(); break;
+      case 2: text = [['LD (BC),A', 'LD (DE),A', null, null], ['LD A,(BC)', 'LD A,(DE)', null, null]][q][p];
+        if (!text) text = p === 2 ? (q ? 'LD ' + IX + ',(' + n16() + ')' : 'LD (' + n16() + '),' + IX) : (q ? 'LD A,(' + n16() + ')' : 'LD (' + n16() + '),A');
+        break;
+      case 3: text = (q ? 'DEC ' : 'INC ') + rp(p); break;
+      case 4: text = 'INC ' + reg(y, true); break;
+      case 5: text = 'DEC ' + reg(y, true); break;
+      case 6: { const t = reg(y, true); text = 'LD ' + t + ',' + n8(); break; }
+      case 7: text = ['RLCA', 'RRCA', 'RLA', 'RRA', 'DAA', 'CPL', 'SCF', 'CCF'][y]; break;
+    }
+  } else if (x === 1) {
+    if (y === 6 && z === 6) text = 'HALT';
+    else { const mem = y === 6 || z === 6; text = 'LD ' + reg(y, !mem) + ',' + reg(z, !mem); }
+  } else if (x === 2) text = DALU[y] + reg(z, true);
+  else {
+    switch (z) {
+      case 0: text = 'RET ' + DCC[y]; break;
+      case 1: text = !q ? 'POP ' + (p === 2 ? IX : DRP2[p]) : ['RET', 'EXX', 'JP (' + IX + ')', 'LD SP,' + IX][p]; break;
+      case 2: text = 'JP ' + DCC[y] + ',' + n16(); break;
+      case 3: text = [() => 'JP ' + n16(), null, () => 'OUT (' + n8() + '),A', () => 'IN A,(' + n8() + ')', () => 'EX (SP),' + IX, () => 'EX DE,HL', () => 'DI', () => 'EI'][y](); break;
+      case 4: text = 'CALL ' + DCC[y] + ',' + n16(); break;
+      case 5: text = !q ? 'PUSH ' + (p === 2 ? IX : DRP2[p]) : 'CALL ' + n16(); break;
+      case 6: text = DALU[y] + n8(); break;
+      case 7: text = 'RST ' + h2(y << 3) + 'h'; break;
+    }
+  }
+  return { len: pc - addr, text };
+}
+
+
+
+// ---- Osborne Executive: oscillator, CPU, memory and I/O timing (schematic 1K00035 rev 10, sheet 2) ----
+// A stand-alone, event-driven simulation of the chips on sheet 2, driven by a pin-level Z80 that runs a real
+// program, with a behavioural 4164 on the RAM board. Times are in nanoseconds. Every chip output is a named net
+// whose changes are recorded, so a logic analyser can draw any of them.
+//
+// Delays are typical datasheet values: 74S gates 3 ns, 74S flip-flops 6 ns, 74LS gates 10 ns, 74LS flip-flops 20 ns.
+// The Z80A's own output delays (address, MREQ*, RD*, ...) are typical figures for a 4 MHz part.
+
+const TPD = { S: 3, SFF: 6, LS: 10, LSFF: 20 };
+const OSC_HZ = 23961600, OSC_T = 1e9 / OSC_HZ;          // X1 K1114A, 23.9616 MHz: a period of 41.73 ns
+
+class Sim {
+  constructor() {
+    this.t = 0; this.nets = {}; this.q = []; this.seq = 0; this.watch = {}; this.stuck = {};
+  }
+  net(name, v = 0, info) {
+    if (!this.nets[name]) this.nets[name] = { name, v, tr: [[0, v]], pend: 0, info: info || null };
+    else if (info) this.nets[name].info = info;
+    return this.nets[name];
+  }
+  val(name) { return this.nets[name].v; }
+  // schedule a change (inertial: a later request for the same net replaces an earlier one that has not happened yet)
+  set(name, v, delay = 0) {
+    const n = this.nets[name] || this.net(name, 0);
+    const id = ++this.seq; n.pend = id;
+    this.q.push({ t: this.t + delay, id, n, v }); this.dirty = true;
+  }
+  on(name, fn) { (this.watch[name] = this.watch[name] || []).push(fn); }
+  after(delay, fn) { this.q.push({ t: this.t + delay, id: ++this.seq, fn }); this.dirty = true; }
+  // a chip: when any input changes, work out the outputs and schedule them after the chip's delay
+  chip(inputs, fn) { for (const i of inputs) this.on(i, fn); fn(); }
+  run(until) {
+    for (;;) {
+      if (this.dirty) { this.q.sort((a, b) => a.t - b.t || a.id - b.id); this.dirty = false; }
+      const e = this.q[0];
+      if (!e || e.t > until) break;
+      this.q.shift(); this.t = e.t;
+      if (e.fn) { e.fn(); continue; }
+      const n = e.n;
+      if (n.pend !== e.id) continue;                    // superseded
+      const v = n.name in this.stuck ? this.stuck[n.name] : e.v;
+      if (v === n.v) continue;
+      n.v = v; n.tr.push([this.t, v]);
+      const w = this.watch[n.name];
+      if (w) for (const f of w) f(n.name, v);
+    }
+    this.t = until;
+  }
+}
+
+// ---- gates and flip-flops ----
+function gate(sim, out, ins, f, tpd) { sim.net(out, 0); for (const i of ins) sim.net(i); sim.chip(ins, () => sim.set(out, f(...ins.map(i => sim.val(i))) ? 1 : 0, tpd)); }
+const NOT = a => !a, NAND = (...a) => !a.every(Boolean), NOR = (...a) => !a.some(Boolean), AND = (...a) => a.every(Boolean);
+
+// one half of a 7474: D, clock (rising edge), S* and R* (active low, asynchronous), outputs Q and Q*.
+// fault 'early': the output does not wait for the clock. As soon as S* is released it follows D (what UB24 pin 9 did).
+function dff(sim, o, tpd, fault) {
+  const { d, ck, s, r, q, qn } = o;
+  for (const n of [d, ck, s, r]) if (n) sim.net(n, 1);
+  sim.net(q, 1); sim.net(qn, 0);
+  const S = () => (s ? sim.val(s) : 1), R = () => (r ? sim.val(r) : 1);
+  const out = v => { sim.set(q, v, tpd); sim.set(qn, v ? 0 : 1, tpd); };
+  const asyn = () => {
+    if (!S() && !R()) { sim.set(q, 1, tpd); sim.set(qn, 1, tpd); return true; }
+    if (!S()) { out(1); return true; }
+    if (!R()) { out(0); return true; }
+    return false;
+  };
+  if (s) sim.on(s, () => { if (!asyn() && fault === 'early') out(sim.val(d)); });
+  if (r) sim.on(r, asyn);
+  sim.on(ck, (n, v) => { if (v && !asyn()) out(sim.val(d)); });
+  if (fault === 'early') sim.on(d, () => { if (S() && R()) out(sim.val(d)); });
+  asyn();
+}
+
+// ---- the Z80A at pin level: it walks the machine cycles that the real core produced ----
+// cycle kinds from z80core.js: M1 (opcode fetch + refresh), MR, MW, IR, IW, ID (internal T states)
+const ZD = { addr: 60, m1: 55, mreq: 50, rd: 50, wr: 50, iorq: 55, rfsh: 70 };   // typical output delays after the clock edge
+class Z80Pins {
+  constructor(sim, cycles, clk) {
+    this.sim = sim; this.cycles = cycles; this.ci = 0; this.ts = 0; this.marks = []; this.addr = 0;
+    for (const n of ['MREQ*', 'RD*', 'WR*', 'IORQ*', 'M1*', 'RFSH*']) sim.net(n, 1, { chip: 'UD22', pin: { 'MREQ*': 19, 'RD*': 21, 'WR*': 22, 'IORQ*': 20, 'M1*': 27, 'RFSH*': 28 }[n] });
+    for (const n of ['ADR15', 'ADR14', 'ADR13']) sim.net(n, 0, { chip: 'UD22', pin: { ADR15: 5, ADR14: 4, ADR13: 3 }[n] });
+    sim.net('WAIT*', 1);
+    this.cur = null; this.wait = false;
+    sim.on(clk, (n, v) => (v ? this.rise() : this.fall()));
+  }
+  setAddr(a) { this.addr = a & 0xFFFF; const s = this.sim; s.set('ADR15', (a >> 15) & 1, ZD.addr); s.set('ADR14', (a >> 14) & 1, ZD.addr); s.set('ADR13', (a >> 13) & 1, ZD.addr); }
+  next() {
+    const c = this.cycles[this.ci++ % this.cycles.length];
+    this.cur = c; this.ts = 1; this.tw = 0;
+    this.len = c.k === 'M1' ? 4 : c.k === 'ID' ? c.n : c.k === 'IR' || c.k === 'IW' ? 3 : 3;
+    this.marks.push({ t: this.sim.t, k: c.k, a: c.a, d: c.d });
+  }
+  rise() {
+    const s = this.sim;
+    if (!this.cur || this.ts > this.len) this.next(); else if (this.inWait) { /* a wait state: nothing changes */ }
+    const c = this.cur, T = this.ts, k = c.k;
+    if (this.inWait) return;
+    if (k === 'M1') {
+      if (T === 1) { s.set('RFSH*', 1, ZD.rfsh); this.setAddr(c.a); s.set('M1*', 0, ZD.m1); }
+      if (T === 3) { s.set('MREQ*', 1, ZD.mreq); s.set('RD*', 1, ZD.rd); s.set('M1*', 1, ZD.m1); this.setAddr(c.rf); s.set('RFSH*', 0, ZD.rfsh); }
+    } else if (k === 'MR' || k === 'MW') {
+      if (T === 1) { s.set('RFSH*', 1, ZD.rfsh); this.setAddr(c.a); }
+    } else if (k === 'IR' || k === 'IW') {
+      if (T === 1) { s.set('RFSH*', 1, ZD.rfsh); this.setAddr(c.a); }
+      if (T === 2) { s.set('IORQ*', 0, ZD.iorq); s.set(k === 'IR' ? 'RD*' : 'WR*', 0, ZD.rd); }
+    } else if (T === 1) s.set('RFSH*', 1, ZD.rfsh);
+  }
+  fall() {
+    const s = this.sim, c = this.cur; if (!c) return;
+    const T = this.ts, k = c.k;
+    if (k === 'M1') {
+      if (T === 1) { s.set('MREQ*', 0, ZD.mreq); s.set('RD*', 0, ZD.rd); }
+      if (T === 3) s.set('MREQ*', 0, ZD.mreq);
+      if (T === 4) s.set('MREQ*', 1, ZD.mreq);
+    } else if (k === 'MR') {
+      if (T === 1) { s.set('MREQ*', 0, ZD.mreq); s.set('RD*', 0, ZD.rd); }
+      if (T === 3) { s.set('MREQ*', 1, ZD.mreq); s.set('RD*', 1, ZD.rd); }
+    } else if (k === 'MW') {
+      if (T === 1) s.set('MREQ*', 0, ZD.mreq);
+      if (T === 2) s.set('WR*', 0, ZD.wr);
+      if (T === 3) { s.set('WR*', 1, ZD.wr); s.set('MREQ*', 1, ZD.mreq); }
+    } else if (k === 'IR' || k === 'IW') {
+      // T1, T2, one automatic wait state, then more for as long as WAIT* is low at the falling edge
+      if (T === 2 && !this.inWait) { this.inWait = true; this.tw = 1; return; }
+      if (this.inWait) { if (s.val('WAIT*')) this.inWait = false; else { this.tw++; return; } }
+      if (T === 3) { s.set('IORQ*', 1, ZD.iorq); s.set('RD*', 1, ZD.rd); s.set('WR*', 1, ZD.wr); }
+    }
+    this.ts++;
+  }
+}
+
+// ---- the board ----
+// opts: { fault: 'none' | 'ub24a-early', stuck: { net: 0|1 }, pri8: 1, pri7: 1 }
+function buildBoard(cycles, opts = {}) {
+  const sim = new Sim(), N = (n, v, chip, pin, note) => sim.net(n, v, { chip, pin, note });
+  Object.assign(sim.stuck, opts.stuck || {});
+  // names and where each net comes from (chip and pin), used by the analyser's list
+  N('OSC', 0, 'X1', 8, 'crystal oscillator, 23.9616 MHz');
+  N('24MHZ', 0, 'UB23', 6); N('QA', 0, 'UB25', 10); N('QA*', 1, 'UB25', 11); N('QB', 0, 'UB25', 2); N('QB*', 1, 'UB25', 3);
+  N('PHI*', 0, 'UB25', 15, 'Q of the third stage'); N('PHI', 1, 'UB25', 14, 'Q* of the third stage: the 4 MHz clock for the timing chains');
+  N('DOTCLK', 0, 'UB25', 7, '12 MHz dot clock'); N('DOTCLK*', 1, 'UB25', 6); N('DIVCLR*', 1, 'UB22', 12, 'clears the divider if it ever reaches the state 1-0-1');
+  N('CPUPHI', 1, 'UB23', 2, 'clock to the Z80 (pins 2 and 4 in parallel)');
+  N('PRI8', opts.pri8 === 0 ? 0 : 1, 'UD12', 9, 'ROM bank enable from the system PIA'); N('PRI7', opts.pri7 === 0 ? 0 : 1, 'UD12', 8, 'video RAM bank enable');
+  N('+5', 1);
+
+  // oscillator
+  // the oscillator re-arms itself on every edge (its events are pushed directly so that nothing can cancel them)
+  let osc = 0;
+  const oscStep = () => { osc ^= 1; const n = sim.nets.OSC; n.pend = ++sim.seq; sim.q.push({ t: sim.t + OSC_T / 2, id: n.pend, n, v: osc }); sim.dirty = true; };
+  sim.on('OSC', oscStep);
+  gate(sim, '24MHZ', ['OSC'], NOT, TPD.S);                                         // UB23 pin 5 -> 6
+
+  // UB25 74S175: three stages as a twisted-ring counter (24 MHz / 6 = 4 MHz), the fourth stage halves 24 MHz
+  const st = { a: 0, b: 0, c: 0, d: 0 };
+  const put175 = () => { sim.set('QA', st.a, TPD.SFF); sim.set('QA*', st.a ^ 1, TPD.SFF); sim.set('QB', st.b, TPD.SFF); sim.set('QB*', st.b ^ 1, TPD.SFF);
+    sim.set('PHI*', st.c, TPD.SFF); sim.set('PHI', st.c ^ 1, TPD.SFF); sim.set('DOTCLK', st.d, TPD.SFF); sim.set('DOTCLK*', st.d ^ 1, TPD.SFF); };
+  sim.on('24MHZ', (n, v) => { if (!v) return; if (!sim.val('DIVCLR*')) return;
+    const a = sim.val('PHI'), b = sim.val('QA'), c = sim.val('QB'), d = sim.val('DOTCLK*'); st.a = a; st.b = b; st.c = c; st.d = d; put175(); });
+  sim.on('DIVCLR*', (n, v) => { if (!v) { st.a = st.b = st.c = st.d = 0; put175(); } });
+  gate(sim, 'DIVCLR*', ['QA', 'QB*', 'PHI*'], NAND, TPD.LS);                        // UB22 pins 1, 2, 13 -> 12
+  gate(sim, 'CPUPHI', ['PHI*'], NOT, TPD.S);                                       // UB23 pins 1, 3 -> 2, 4
+
+  const cpu = new Z80Pins(sim, cycles, 'CPUPHI');
+
+  // ---- memory decoding ----
+  N('RFSH', 0, 'UF17', 4); N('REFRESH*', 1, 'UF17', 6); N('A14*', 1, 'UE2', 10); N('PRI8*', 0, 'UE15', 4);
+  N('ROMSEL', 0, 'UE6', 13, 'PRI8 and not ADR15'); N('LOW8K', 0, 'UH15', 13, 'not refresh and not ADR13');
+  N('ROMDEC*', 1, 'UE5', 8, 'P11 pin 2: low for 0000-3FFF when the ROM bank is on'); N('VRAMDEC*', 1, 'UE5', 6, 'P11 pin 4: low for C000-DFFF when the video RAM bank is on');
+  N('NOTRAM', 0, 'UE4', 6, 'high when the ROM or the video RAM is addressed'); N('REQ', 0, 'UE6', 4, 'RFSH OR RAM RQ: a RAM board access or a refresh');
+  N('VRAMRQ', 0, 'UE6', 1); N('RAMRQ', 0, 'UB21', 11, 'a RAM board access (not a refresh)'); N('REQ*', 1, 'UB23', 12);
+  gate(sim, 'RFSH', ['RFSH*'], NOT, TPD.LS);                                       // UF17 3 -> 4
+  gate(sim, 'REFRESH*', ['RFSH'], NOT, TPD.LS);                                    // UF17 5 -> 6
+  gate(sim, 'A14*', ['ADR14'], NOT, TPD.LS);                                       // UE2 11 -> 10 (J3 in the 2732/2764 position)
+  gate(sim, 'PRI8*', ['PRI8'], NOT, TPD.LS);                                       // UE15 3 -> 4
+  gate(sim, 'ROMSEL', ['PRI8*', 'ADR15'], NOR, TPD.LS);                            // UE6 12, 11 -> 13
+  gate(sim, 'LOW8K', ['RFSH', 'ADR13'], NOR, TPD.LS);                              // UH15 11, 12 -> 13
+  gate(sim, 'ROMDEC*', ['+5', 'A14*', 'ROMSEL', 'REFRESH*'], NAND, TPD.LS);        // UE5 10, 13, 12, 9 -> 8 (J8 open: pin 10 pulled up by RN8)
+  gate(sim, 'VRAMDEC*', ['LOW8K', 'PRI7', 'ADR14', 'ADR15'], NAND, TPD.LS);        // UE5 4, 1, 2, 5 -> 6
+  gate(sim, 'NOTRAM', ['ROMDEC*', 'VRAMDEC*'], NAND, TPD.LS);                      // UE4 5, 4 -> 6
+  gate(sim, 'REQ', ['NOTRAM', 'MREQ*'], NOR, TPD.LS);                              // UE6 5, 6 -> 4
+  gate(sim, 'VRAMRQ', ['MREQ*', 'VRAMDEC*'], NOR, TPD.LS);                         // UE6 2, 3 -> 1
+  gate(sim, 'RAMRQ', ['REFRESH*', 'REQ'], AND, TPD.S);                             // UB21 12, 13 -> 11
+  gate(sim, 'REQ*', ['REQ'], NOT, TPD.S);                                          // UB23 13 -> 12
+
+  // ---- dynamic RAM timing ----
+  N('CAE*', 1, 'UB24', 9, 'P11 pin 17: first stage. Low = column address on the RAM pins'); N('RAE*', 0, 'UB24', 8, 'P11 pin 19: low = row address on the RAM pins');
+  N('Q2', 1, 'UB24', 5, 'second stage: ends RAS one clock after the first'); N('Q2*', 0, 'UB24', 6);
+  N('RAS', 0, 'UB21', 3, 'P11 pin 7: high = row strobe'); N('CAS*', 1, 'UF25', 9, 'the column strobe, low = active (the drawing calls pin 9 CAS and pin 8 CAS*)'); N('CAS', 0, 'UF25', 8);
+  dff(sim, { d: 'REQ*', ck: 'PHI', s: 'REQ', q: 'CAE*', qn: 'RAE*' }, TPD.SFF, opts.fault === 'ub24a-early' ? 'early' : null);   // UB24 pins 12, 11, 10 -> 9, 8
+  dff(sim, { d: 'CAE*', ck: 'PHI', s: 'REQ', q: 'Q2', qn: 'Q2*' }, TPD.SFF);       // UB24 pins 2, 3, 4 -> 5, 6
+  gate(sim, 'RAS', ['Q2', 'REQ'], AND, TPD.S);                                     // UB21 1, 2 -> 3
+  dff(sim, { d: 'CAE*', ck: '24MHZ', s: 'RAMRQ', q: 'CAS*', qn: 'CAS' }, TPD.SFF); // UF25 pins 12, 11, 10 -> 9, 8
+
+  // UC24 74LS74: 2 MHz and 1 MHz
+  N('2MHZ', 0, 'UC24', 5); N('2MHZ*', 1, 'UC24', 6); N('1MHZ', 0, 'UC24', 9); N('1MHZ*', 1, 'UC24', 8);
+  dff(sim, { d: '2MHZ*', ck: 'PHI', q: '2MHZ', qn: '2MHZ*' }, TPD.LSFF);
+  dff(sim, { d: '1MHZ*', ck: '2MHZ*', q: '1MHZ', qn: '1MHZ*' }, TPD.LSFF);
+  sim.set('2MHZ', 0); sim.set('2MHZ*', 1); sim.set('1MHZ', 0); sim.set('1MHZ*', 1);
+
+  // ---- I/O timing ----
+  N('RD', 0, 'UF19', 12); N('WR', 0, 'UF19', 2); N('NORW', 1, 'UH15', 10); N('IOREQ', 0, 'UC21', 1, 'high during IN and OUT');
+  N('IOQ1', 0, 'UC22', 15); N('IOQ2', 0, 'UC22', 10); N('IOQ3', 0, 'UC22', 7); N('IOEND', 0, 'UF25', 5); N('IOEND*', 1, 'UF25', 6);
+  N('IOWAIT*', 1, 'UC20', 11, 'holds the Z80 in wait states during I/O'); N('68ENABLE', 0, 'UC20', 8, 'E clock for the 6821 PIAs');
+  N('DISKWE*', 1, 'UB22', 6); N('DISKRE*', 1, 'UE4', 3); N('IOW*/R', 1, 'UC23', 6); N('IOW', 0, 'UC23', 5); N('IOLATE', 0, 'UC23', 9); N('IOLATE*', 1, 'UC23', 8);
+  N('IOCS*', 1, 'UC21', 13, 'enables the I/O decoder UE14: low during I/O and for one clock after');
+  N('VRAMWAIT*', 1, 'sheet 6', '', 'from the video RAM timing, not simulated: held high'); N('WAIT*', 1, 'UB21', 8, 'to Z80 pin 24');
+  gate(sim, 'RD', ['RD*'], NOT, TPD.LS); gate(sim, 'WR', ['WR*'], NOT, TPD.LS);    // UF19 (sheet 3)
+  gate(sim, 'NORW', ['WR', 'RD'], NOR, TPD.LS);                                    // UH15 9, 8 -> 10
+  gate(sim, 'IOREQ', ['IORQ*', 'NORW'], NOR, TPD.LS);                              // UC21 3, 2 -> 1
+  // UC22 74LS175: a three-stage shift register cleared while IOREQ is low
+  const io = { a: 0, b: 0, c: 0 };
+  const put22 = () => { sim.set('IOQ1', io.a, TPD.LSFF); sim.set('IOQ2', io.b, TPD.LSFF); sim.set('IOQ3', io.c, TPD.LSFF); };
+  sim.on('PHI', (n, v) => { if (v && sim.val('IOREQ')) { io.c = sim.val('IOQ2'); io.b = sim.val('IOQ1'); io.a = 1; put22(); } });
+  sim.on('IOREQ', (n, v) => { if (!v) { io.a = io.b = io.c = 0; put22(); } });
+  dff(sim, { d: 'IOQ3', ck: 'PHI*', r: 'IOREQ', q: 'IOEND', qn: 'IOEND*' }, TPD.SFF);     // UF25 pins 2, 3, 1 -> 5, 6
+  gate(sim, 'IOWAIT*', ['IOREQ', 'IOEND*'], NAND, TPD.LS);                         // UC20 12, 13 -> 11
+  gate(sim, '68ENABLE', ['REFRESH*', 'IOEND*'], NAND, TPD.LS);                     // UC20 10, 9 -> 8 (pin 10 traced with less certainty)
+  gate(sim, 'DISKWE*', ['IOEND*', 'IOQ1', 'WR'], NAND, TPD.LS);                    // UB22 5, 4, 3 -> 6
+  gate(sim, 'DISKRE*', ['IOQ1', 'RD'], NAND, TPD.LS);                              // UE4 1, 2 -> 3
+  dff(sim, { d: 'WR', ck: 'PHI', q: 'IOW', qn: 'IOW*/R' }, TPD.LSFF);              // UC23 pins 2, 3 -> 5, 6
+  dff(sim, { d: 'IOREQ', ck: 'PHI', q: 'IOLATE', qn: 'IOLATE*' }, TPD.LSFF);       // UC23 pins 12, 11 -> 9, 8
+  gate(sim, 'IOCS*', ['IOLATE', 'IOREQ'], NOR, TPD.LS);                            // UC21 11, 12 -> 13
+  gate(sim, 'WAIT*', ['IOWAIT*', 'VRAMWAIT*'], AND, TPD.S);                        // UB21 9, 10 -> 8 (sheet 3)
+
+  // ---- the RAM board, seen from one 4164: what it needs, and what the processor would read ----
+  const ram = { reads: [], acc: [] }; let rasUp = -1, casDown = -1, rasDown = -1, cur = null;
+  N('RAS* at chip', 1, 'U8', 4, 'RAM board: RAS inverted and gated to one bank'); gate(sim, 'RAS* at chip', ['RAS'], NOT, 8);
+  N('DOUT', 0, 'U8', 14, 'high = the RAM is driving the data line');
+  sim.on('RAS', (n, v) => { if (v) { rasUp = sim.t; rasDown = -1; cur = { t: sim.t, ras: 0, cas: false, rsh: 0 }; ram.acc.push(cur); }
+    else { rasDown = sim.t; if (cur) { cur.ras = sim.t - rasUp; if (cur.cas) cur.rsh = sim.t - casDown; } } });
+  sim.on('CAS*', (n, v) => {
+    if (!v) {
+      casDown = sim.t; const mine = cur; if (!cur) return; cur.cas = true; cur.early = !sim.val('RAS');
+      // data appears about 100 ns after CAS* falls, if the chip was properly selected: RAS active when CAS* fell,
+      // still active now, and active for at least 150 ns (4164-15: tRAS 150 ns, tRSH 100 ns)
+      sim.after(100, () => { if (cur === mine && !mine.early && sim.val('RAS') && sim.t - rasUp >= 150 && !sim.val('CAS*')) { mine.sel = true; sim.set('DOUT', 1, 0); } });
+    } else if (cur && cur.cas) {
+      cur.rsh = cur.rsh || (sim.val('RAS') ? sim.t - casDown : 0); cur.ras = cur.ras || (sim.val('RAS') ? sim.t - rasUp : 0);
+      cur.ok = !!cur.sel; cur.done = true; sim.set('DOUT', 0, 5);
+    }
+  });
+
+  oscStep();
+  return { sim, cpu, ram };
+}
+
+// ---- programs: run them on the real core to get the list of machine cycles ----
+const PROGRAMS = {
+  ram: { name: 'RAM board: write F000h, read it back', code: [0x3E, 0x55, 0x32, 0x00, 0xF0, 0x3A, 0x00, 0xF0, 0x2F, 0xC3, 0x02, 0x00] },
+  io: { name: 'I/O: OUT (1Ch), IN (01h)', code: [0x3E, 0x55, 0xD3, 0x1C, 0xDB, 0x01, 0xC3, 0x02, 0x00] },
+  vram: { name: 'Video RAM: write C064h, read it back', code: [0x3E, 0x55, 0x32, 0x64, 0xC0, 0x3A, 0x64, 0xC0, 0xC3, 0x02, 0x00] },
+  rom: { name: 'ROM only: NOPs', code: [0x00, 0x00, 0x00, 0xC3, 0x00, 0x00] },
+  mix: { name: 'Mixed: RAM, video RAM, OUT, IN', code: [0x3E, 0x55, 0x32, 0x00, 0xF0, 0x3A, 0x00, 0xF0, 0x32, 0x64, 0xC0, 0xD3, 0x1C, 0xDB, 0x01, 0x2F, 0xC3, 0x02, 0x00] },
+};
+function cyclesFor(Z80, prog, instructions = 40) {
+  const mem = new Uint8Array(65536); mem.set(PROGRAMS[prog].code, 0);
+  const cpu = new Z80({ read: a => mem[a], write: (a, v) => { if (a >= 0x2000) mem[a] = v; }, input: () => 0xFF, output: () => {} });
+  const out = [];
+  for (let i = 0; i < instructions; i++) { cpu.cyc = []; cpu.step(); for (const c of cpu.cyc) out.push(c); }
+  return out;
+}
+
+// measurements used by the page and the tests: the RAM accesses and refreshes, with RAS and CAS* figures
+function measure(board) {
+  const { sim, ram } = board, tr = n => sim.nets[n].tr;
+  const pulses = (n, level) => { const t = tr(n), o = []; for (let i = 1; i < t.length; i++) if (t[i][1] === level) o.push([t[i][0], i + 1 < t.length ? t[i + 1][0] : null]); return o; };
+  return { ras: pulses('RAS', 1), cas: pulses('CAS*', 0), acc: ram.acc };
+}
+
+
+
+</script>
+<script>
+const $ = id => document.getElementById(id), cv = $('cv'), cx = cv.getContext('2d');
+const SETS = {
+  'RAM timing': ['CPUPHI', 'MREQ*', 'RFSH*', 'ROMDEC*', 'REQ', 'CAE*', 'Q2', 'RAS', 'CAS*', 'RAS* at chip', 'DOUT'],
+  'Clock': ['OSC', '24MHZ', 'QA', 'QB', 'PHI*', 'PHI', 'CPUPHI', 'DOTCLK', '2MHZ', '1MHZ', 'DIVCLR*'],
+  'Decoding': ['CPUPHI', 'ADR15', 'ADR14', 'ADR13', 'MREQ*', 'RFSH*', 'REFRESH*', 'ROMSEL', 'ROMDEC*', 'VRAMDEC*', 'NOTRAM', 'REQ', 'RAMRQ', 'VRAMRQ'],
+  'I/O timing': ['CPUPHI', 'IORQ*', 'RD*', 'WR*', 'IOREQ', 'IOQ1', 'IOQ2', 'IOQ3', 'IOEND', 'IOWAIT*', 'WAIT*', '68ENABLE', 'IOLATE', 'IOCS*', 'IOW*/R'],
+  'Z80 pins': ['CPUPHI', 'M1*', 'MREQ*', 'RD*', 'WR*', 'IORQ*', 'RFSH*', 'WAIT*', 'ADR15', 'ADR14', 'ADR13'],
+};
+let board, shown = SETS['RAM timing'].slice(), view = { t0: 0, span: 4000 }, cur = { a: null, b: null }, RUN = 80000;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+for (const k in PROGRAMS) $('prog').add(new Option(PROGRAMS[k].name, k));
+$('prog').value = 'ram';
+
+function build() {
+  const stuck = {}; if ($('snet').value) stuck[$('snet').value] = +$('sval').value;
+  board = buildBoard(cyclesFor(Z80, $('prog').value, 60), { fault: $('fault').value, stuck });
+  board.sim.run(RUN);
+  chips(); table(); draw();
+}
+function chips() {
+  const by = {}, s = board.sim;
+  for (const n in s.nets) { const i = s.nets[n].info; if (!i || n === '+5') continue; (by[i.chip] = by[i.chip] || []).push(n); }
+  const order = Object.keys(by).sort((a, b) => (a === 'UD22' ? -1 : b === 'UD22' ? 1 : a.localeCompare(b, undefined, { numeric: true })));
+  let h = '';
+  for (const c of order) { h += `<h2>${c === 'UD22' ? 'UD22 (Z80A)' : c}</h2>`; for (const n of by[c]) { const i = s.nets[n].info;
+    h += `<label title="${(i.note || '').replace(/"/g, '&quot;')}"><input type="checkbox" data-n="${n}" ${shown.includes(n) ? 'checked' : ''}> ${n} <small>${i.pin !== '' && i.pin != null ? 'pin ' + i.pin : ''}</small></label>`; } }
+  $('chips').innerHTML = h;
+  if ($('snet').options.length === 1) for (const c of order) for (const n of by[c]) $('snet').add(new Option(`${n} (${c})`, n));
+}
+$('chips').addEventListener('change', e => { const n = e.target.dataset.n; if (!n) return; if (e.target.checked) shown.push(n); else shown = shown.filter(x => x !== n); draw(); });
+$('sets').innerHTML = Object.keys(SETS).map(k => `<button data-s="${k}">${k}</button>`).join('');
+$('sets').addEventListener('click', e => { const k = e.target.dataset.s; if (!k) return; shown = SETS[k].slice(); if (k === 'Clock') { view.span = 600; } chips(); draw(); });
+
+const LW = 150, ROW = 26, HEAD = 44;
+function draw() {
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = HEAD + shown.length * ROW + 10;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + 'px'; cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const fg = css('--fg'), dim = css('--dim'), line = css('--line'), wave = css('--wave'), acc = css('--acc'), mark = css('--mark');
+  cx.clearRect(0, 0, W, H); cx.font = '12px system-ui,sans-serif'; cx.textBaseline = 'middle';
+  const X = t => LW + (t - view.t0) / view.span * (W - LW - 8), t1 = view.t0 + view.span;
+  // time grid
+  const steps = [10, 20, 50, 100, 250, 500, 1000, 2500, 5000, 10000], step = steps.find(s => view.span / s <= 12) || 20000;
+  cx.strokeStyle = line; cx.fillStyle = dim; cx.lineWidth = 1;
+  for (let t = Math.ceil(view.t0 / step) * step; t <= t1; t += step) { const x = Math.round(X(t)) + .5; cx.beginPath(); cx.moveTo(x, 30); cx.lineTo(x, H); cx.stroke(); cx.fillText(t >= 1000 ? (t / 1000).toFixed(step < 1000 ? 2 : 0) + ' µs' : t + ' ns', x + 3, 36); }
+  // what the Z80 is doing
+  const m = board.cpu.marks;
+  for (let i = 0; i < m.length; i++) { const a = m[i].t, b = i + 1 < m.length ? m[i + 1].t : RUN; if (b < view.t0 || a > t1 || m[i].k === 'ID') continue;
+    const xa = Math.max(LW, X(a)), xb = Math.min(W - 8, X(b)); if (xb - xa < 2) continue;
+    cx.fillStyle = mark; cx.fillRect(xa + 1, 6, xb - xa - 2, 20); cx.fillStyle = fg;
+    const lab = m[i].k + ' ' + (m[i].a & (m[i].k[0] === 'I' ? 0xFF : 0xFFFF)).toString(16).toUpperCase().padStart(m[i].k[0] === 'I' ? 2 : 4, '0') + (m[i].k === 'M1' ? ' + RF' : '');
+    if (cx.measureText(lab).width < xb - xa - 6) cx.fillText(lab, xa + 5, 16); }
+  cx.fillStyle = dim; cx.fillText('Z80 cycle', 8, 16);
+  // traces
+  shown.forEach((n, r) => {
+    const net = board.sim.nets[n]; if (!net) return; const y0 = HEAD + r * ROW, hi = y0 + 5, lo = y0 + ROW - 6, tr = net.tr;
+    cx.fillStyle = fg; cx.fillText(n, 8, y0 + ROW / 2 - 1); cx.fillStyle = dim;
+    const i0 = net.info; if (i0 && i0.chip) { cx.font = '10px system-ui,sans-serif'; cx.fillText(i0.chip + (i0.pin !== '' && i0.pin != null ? '.' + i0.pin : ''), 100, y0 + ROW / 2 - 1); cx.font = '12px system-ui,sans-serif'; }
+    cx.strokeStyle = line; cx.beginPath(); cx.moveTo(0, y0 + ROW - .5); cx.lineTo(W, y0 + ROW - .5); cx.stroke();
+    let a = 0, b = tr.length - 1; while (a < b) { const mid = (a + b + 1) >> 1; if (tr[mid][0] <= view.t0) a = mid; else b = mid - 1; }
+    cx.strokeStyle = n === 'RAS' || n === 'CAS*' || n === 'CAE*' ? acc : wave; cx.lineWidth = 1.5; cx.beginPath();
+    let v = tr[a][1]; cx.moveTo(LW, v ? hi : lo);
+    for (let i = a + 1; i < tr.length && tr[i][0] <= t1; i++) { const x = X(tr[i][0]); cx.lineTo(x, v ? hi : lo); v = tr[i][1]; cx.lineTo(x, v ? hi : lo); }
+    cx.lineTo(W - 8, v ? hi : lo); cx.stroke();
+  });
+  // cursors
+  for (const [k, col] of [['a', css('--hi')], ['b', css('--lo')]]) { const t = cur[k]; if (t == null || t < view.t0 || t > t1) continue; const x = X(t); cx.strokeStyle = col; cx.lineWidth = 1; cx.setLineDash([4, 3]); cx.beginPath(); cx.moveTo(x, 28); cx.lineTo(x, H); cx.stroke(); cx.setLineDash([]); cx.fillStyle = col; cx.fillText(k.toUpperCase(), x + 3, H - 6); }
+  const f = t => t == null ? '-' : t.toFixed(0) + ' ns';
+  $('read').innerHTML = `<span>Window <b>${view.t0.toFixed(0)} to ${t1.toFixed(0)} ns</b></span><span>Cursor A <b>${f(cur.a)}</b></span><span>Cursor B <b>${f(cur.b)}</b></span><span>B − A <b>${cur.a != null && cur.b != null ? (cur.b - cur.a).toFixed(0) + ' ns' : '-'}</b></span>`;
+}
+function table() {
+  const acc = board.ram.acc.filter(a => a.ras), rows = acc.slice(0, 40).map((a, i) => {
+    const kind = a.cas ? 'RAM access' : 'refresh', res = !a.cas ? (a.ras >= 150 ? ['ok', 'row refreshed'] : ['bad', 'too short to refresh the row']) : a.ok ? ['ok', 'chip selected: data read or written'] : ['bad', 'chip not selected: a read returns FFh'];
+    return `<tr class="acc" data-t="${a.t}"><td>${(a.t / 1000).toFixed(2)} µs</td><td>${kind}</td><td>${a.ras.toFixed(0)} ns</td><td>${a.cas ? a.rsh.toFixed(0) + ' ns' : ''}</td><td class="${res[0]}">${res[1]}</td></tr>`; });
+  $('acc').innerHTML = '<tr><th>At</th><th>Cycle</th><th>RAS width</th><th>RAS after CAS* falls</th><th>Result</th></tr>' + rows.join('');
+}
+$('acc').addEventListener('click', e => { const r = e.target.closest('tr.acc'); if (r) { view.t0 = +r.dataset.t - view.span * .25; draw(); } });
+function tAt(e) { const r = cv.getBoundingClientRect(); return view.t0 + (e.clientX - r.left - LW) / (r.width - LW - 8) * view.span; }
+let drag = null;
+cv.addEventListener('mousedown', e => { drag = { x: e.clientX, t0: view.t0, moved: false }; });
+window.addEventListener('mousemove', e => { if (!drag) return; const dx = e.clientX - drag.x; if (Math.abs(dx) > 3) drag.moved = true; if (drag.moved) { view.t0 = Math.max(0, drag.t0 - dx / (cv.clientWidth - LW - 8) * view.span); draw(); } });
+window.addEventListener('mouseup', e => { if (drag && !drag.moved && e.target === cv) { cur[e.shiftKey ? 'b' : 'a'] = Math.max(0, tAt(e)); draw(); } drag = null; });
+function zoom(f, at) { const t = at == null ? view.t0 + view.span / 2 : at, k = (t - view.t0) / view.span; view.span = Math.min(RUN, Math.max(100, view.span * f)); view.t0 = Math.max(0, t - k * view.span); draw(); }
+cv.addEventListener('wheel', e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.25 : 0.8, tAt(e)); }, { passive: false });
+$('zin').onclick = () => zoom(0.5); $('zout').onclick = () => zoom(2); $('fit').onclick = () => { view.t0 = 0; view.span = RUN; draw(); };
+$('nextacc').onclick = () => { const a = board.ram.acc.find(a => a.cas && a.t > view.t0 + view.span * .25 + 1); if (a) { view.t0 = Math.max(0, a.t - view.span * .25); draw(); } };
+for (const id of ['prog', 'fault', 'snet', 'sval']) $(id).onchange = build;
+window.addEventListener('resize', draw);
+build(); { const a = board.ram.acc.find(a => a.cas); if (a) view.t0 = Math.max(0, a.t - 1000); draw(); }
+window.__bench = { get board() { return board; }, view, draw };
+</script></body></html>
