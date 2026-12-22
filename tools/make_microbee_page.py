@@ -714,5 +714,7 @@ function bindBee() {
   try { const v = localStorage.getItem('microbeebench.sound'); if (v === 'off' || v === 'on') $('beeSound').value = v; } catch (e) {}""")
 rep("window.beeBench = { bee, cpu, roms,", "window.beeBench = { bee, cpu, roms, tape,")
 
+# the on-screen keyboard (tools/osk.html, the same block in every emulator) goes at the end of the page
+i = out.rindex('</html>'); out = out[:i] + pathlib.Path(__file__).with_name('osk.html').read_text(encoding='utf-8') + out[i:]
 pathlib.Path('z80-bench.html').write_text(out, encoding='utf-8')
 print('wrote z80-bench.html', len(out))
