@@ -2475,4 +2475,63 @@ setMode(savedMode === 'hex' ? 'hex' : 'asm');
   else { resetCPU(); cpNoRom(); render(); } }
 })();
 </script>
+<!-- on-screen keyboard: for phones and tablets. It sends ordinary key events to the screen, so every key does what the
+     same key on a real keyboard does here. Shown from the start on a touch device, and by its tick box elsewhere. -->
+<script>
+(function () {
+  const scr = document.querySelector('canvas[tabindex="0"]') || document.querySelector('pre[tabindex="0"]');
+  if (!scr || document.getElementById('osbKbd') || document.getElementById('oskKbd')) return;
+  const css = document.createElement('style');
+  css.textContent = '.osk{margin-top:10px;display:grid;gap:4px;user-select:none;-webkit-user-select:none;touch-action:manipulation;max-width:760px}' +
+    '.osk .krow{display:flex;gap:4px}.osk button{flex:1 1 0;min-width:0;min-height:38px;padding:0 1px;font-family:var(--font-mono,monospace);font-size:13px}' +
+    '.osk button.wide{flex:1.9 1 0;font-size:10px;letter-spacing:-.3px}.osk button.space{flex:5 1 0}.osk button.fn{font-size:10.5px;min-height:30px}' +
+    '.osk button.down,.osk button.latched{background:var(--accent,#2563eb);color:#fff}.osktick{display:inline-flex;gap:6px;align-items:center;margin-top:8px;font-size:13px;padding:3px 9px;border-radius:4px;background:#eef1f5;color:#1f2937}';
+  document.head.appendChild(css);
+  // label, code, key, key with Shift, class
+  const L = c => [c.toUpperCase(), 'Key' + c.toUpperCase(), c, c.toUpperCase()];
+  const D = (d, s) => [d, 'Digit' + d, d, s];
+  const ROWS = [
+    [['Esc', 'Escape', 'Escape', 'Escape', 'wide'], D('1', '!'), D('2', '@'), D('3', '#'), D('4', '$'), D('5', '%'), D('6', '^'), D('7', '&'), D('8', '*'), D('9', '('), D('0', ')'), ['-', 'Minus', '-', '_'], ['=', 'Equal', '=', '+'], ['\u232B', 'Backspace', 'Backspace', 'Backspace', 'wide']],
+    [['Tab', 'Tab', 'Tab', 'Tab', 'wide'], ...'qwertyuiop'.split('').map(L), ['[', 'BracketLeft', '[', '{'], [']', 'BracketRight', ']', '}']],
+    [['Ctrl', 'ControlLeft', 'Control', 'Control', 'wide'], ...'asdfghjkl'.split('').map(L), [';', 'Semicolon', ';', ':'], ["'", 'Quote', "'", '"'], ['Enter', 'Enter', 'Enter', 'Enter', 'wide']],
+    [['Shift', 'ShiftLeft', 'Shift', 'Shift', 'wide'], ...'zxcvbnm'.split('').map(L), [',', 'Comma', ',', '<'], ['.', 'Period', '.', '>'], ['/', 'Slash', '/', '?'], ['\\', 'Backslash', '\\', '|'], ['`', 'Backquote', '`', '~']],
+    [['Alt', 'AltLeft', 'Alt', 'Alt', 'wide'], ['Space', 'Space', ' ', ' ', 'space'], ['\u2190', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft'], ['\u2191', 'ArrowUp', 'ArrowUp', 'ArrowUp'], ['\u2193', 'ArrowDown', 'ArrowDown', 'ArrowDown'], ['\u2192', 'ArrowRight', 'ArrowRight', 'ArrowRight']],
+    [...[1, 2, 3, 4, 5, 6, 7, 8].map(n => ['F' + n, 'F' + n, 'F' + n, 'F' + n, 'fn']), ['Home', 'Home', 'Home', 'Home', 'fn'], ['End', 'End', 'End', 'End', 'fn'], ['Del', 'Delete', 'Delete', 'Delete', 'fn'], ['Caps', 'CapsLock', 'CapsLock', 'CapsLock', 'fn']]
+  ];
+  const MODS = { ShiftLeft: 'shiftKey', ControlLeft: 'ctrlKey', AltLeft: 'altKey' }, state = { shiftKey: false, ctrlKey: false, altKey: false }, latched = new Map();
+  const fire = (type, k) => {
+    try { scr.focus({ preventScroll: true }); } catch (x) {}
+    scr.dispatchEvent(new KeyboardEvent(type, { key: state.shiftKey ? k[3] : k[2], code: k[1], bubbles: true, cancelable: true, shiftKey: state.shiftKey, ctrlKey: state.ctrlKey, altKey: state.altKey }));
+  };
+  const unlatch = () => { for (const [code, v] of [...latched]) { v.b.classList.remove('latched'); fire('keyup', v.k); state[MODS[code]] = false; latched.delete(code); } };
+  const box = document.createElement('div'); box.className = 'osk'; box.id = 'oskKbd'; box.setAttribute('aria-label', 'On-screen keyboard');
+  for (const row of ROWS) {
+    const div = document.createElement('div'); div.className = 'krow';
+    for (const k of row) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = k[0]; b.setAttribute('aria-label', k[1]); if (k[4]) b.className = k[4];
+      if (MODS[k[1]]) {
+        b.addEventListener('pointerdown', e => {
+          e.preventDefault();
+          if (latched.has(k[1])) { b.classList.remove('latched'); fire('keyup', k); state[MODS[k[1]]] = false; latched.delete(k[1]); }
+          else { state[MODS[k[1]]] = true; fire('keydown', k); latched.set(k[1], { b, k }); b.classList.add('latched'); }
+        });
+      } else {
+        const up = () => { if (!b.classList.contains('down')) return; b.classList.remove('down'); fire('keyup', k); setTimeout(unlatch, 80); };      // Shift, Ctrl and Alt outlast the key a little
+        b.addEventListener('pointerdown', e => { e.preventDefault(); b.classList.add('down'); fire('keydown', k); try { b.setPointerCapture(e.pointerId); } catch (x) {} });
+        for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, up);
+      }
+      b.addEventListener('contextmenu', e => e.preventDefault());
+      div.appendChild(b);
+    }
+    box.appendChild(div);
+  }
+  const tick = document.createElement('label'); tick.className = 'osktick'; tick.title = 'Keys to tap, for a phone or tablet. Shift, Ctrl and Alt stay down for the next key';
+  const cb = document.createElement('input'); cb.type = 'checkbox'; cb.id = 'oskOn'; tick.appendChild(cb); tick.appendChild(document.createTextNode(' On-screen keyboard'));
+  const wrap = document.createElement('div'); wrap.appendChild(tick); wrap.appendChild(box);
+  scr.insertAdjacentElement('afterend', wrap);
+  const show = on => { box.hidden = !on; cb.checked = on; if (!on) unlatch(); };
+  cb.addEventListener('change', () => show(cb.checked));
+  show(typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);
+})();
+</script>
 </html>
