@@ -1979,7 +1979,12 @@ function crc32(b) { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k <
 function useRom(bytes, saved) {
   const msg = $('osbMsg');
   if (bytes.length < 0x2000) { msg.className = 'msg err'; msg.textContent = `That file is ${bytes.length} bytes; the Executive ROM is 8,192.`; return false; }
-  bytes = bytes.subarray(0, 0x2000); osb.rom.set(bytes); romLoaded = true;
+  if (bytes.length === 0x10000) {       // a 27512 image for the menu ROM add-on: the latch and its slice lines pick the 8K in view
+    osb.setRom64(bytes.slice()); romLoaded = true; msg.className = 'msg ok';
+    msg.textContent = 'A 27512 image loaded (64K), with the menu ROM add-on: a reset shows slice 7, and a rising edge on PA1 switches to slice 0 until the next reset. It is not kept in this browser.';
+    return true;
+  }
+  osb.rom64 = null; bytes = bytes.subarray(0, 0x2000); osb.rom.set(bytes); romLoaded = true;
   const c = crc32(bytes);
   msg.className = c === 0x70798C2F ? 'msg ok' : 'msg err';
   msg.textContent = c === 0x70798C2F ? `Executive ROM v1.2 ${saved ? 'loaded from this browser' : 'loaded'} (CRC 70798C2F).` : `ROM loaded, but its CRC ${c.toString(16).toUpperCase().padStart(8, '0')} is not the known v1.2 image (70798C2F), so it may not run correctly.`;

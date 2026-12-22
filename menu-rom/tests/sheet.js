@@ -1,0 +1,11 @@
+const { m, run, show, tap, type, leave } = require('./h.js');
+const ctrl = k => { m.key('Ctrl', true); tap(k); m.key('Ctrl', false); run(0.03); };
+run(1.5); tap('6'); run(1); tap('6'); run(1); show('empty');
+const ent = (s) => { type(s + '\n'); run(0.6); };
+for (const s of ['Item', 'Chips', 'Sockets', 'EPROMs', 'Total', 'Each', 'Neg', 'Bad', 'Big']) ent(s);
+tap('Right'); for (let i = 0; i < 9; i++) tap('Up');
+for (const s of ['Cost', '12.50', '3.2', '7', '=SUM(B2:B4)', '=B5/3', '=(B2-B5)*2.5', '=B9/0', '=B5*B5*1000', '=-B2+.05']) ent(s);
+run(1); show('filled');
+ctrl('S'); run(0.3); type('parts.cal\n'); run(12); tap('Return'); run(0.5);
+ctrl('N'); tap('Y'); run(0.5); show('cleared');
+ctrl('O'); run(0.3); type('parts.cal\n'); run(10); show('reloaded');

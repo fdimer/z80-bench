@@ -178,7 +178,8 @@ class Osborne {
     this.sio.onTx = (ch, v) => { if (this.onSerial) this.onSerial(ch, v); };
     this.pia0.inB = 0xFF;                   // PB6 /DSR and PB7 /RI from the modem port: idle high
     for (const c of this.sio.ch) { c.cts = c.dcd = 1; c.ext.cts = c.ext.dcd = 1; }   // 1489 receivers with nothing plugged in read high (inactive)
-    this.pia0.onPA = v => { this.pa = v; };
+    // a 27512 in UD18 behind a one-way latch (see setRom64): a rising edge on PA1 clears the latch until the next reset
+    this.pia0.onPA = v => { if (this.rom64) { if (v & 2 && !(this.pa & 2)) this.romLatch = 0; this.pa = v; this.romSlice(); } else this.pa = v; };
     this.fdc = new WD1793(OSB.CPU_HZ, { clock: 1, maxCyl: 42 });
     this.drives = [{ disk: null, cyl: 0 }, { disk: null, cyl: 0 }];      // drive 1 (A) and drive 2 (B)
     this.fdc.onIntrq = l => { if (this.conn.fdc && this.conn.pia1) this.pia1.setCB1(l ? 1 : 0); };
@@ -229,11 +230,17 @@ class Osborne {
     };
     this.reset();
   }
+  // A 27512 in UD18's place, as the menu ROM's add-on wires it: a 74LS74 that RESET* sets and the first rising edge of PA1
+  // (PRI2) clears, and a 74LS08 that passes PA2, PA3 and PA4 (PRI3-PRI5) to A13, A14 and A15 only while the latch is set.
+  // Latch set: one of eight slices, slice 7 after a reset (the lines float high). Latch clear: slice 0, the original ROM.
+  setRom64(img) { this.rom64 = img; this.romLatch = 1; this.romSliceN = -1; this.romSlice(); }
+  romSlice() { const n = this.romLatch ? this.pa >> 2 & 7 : 0; if (n !== this.romSliceN) { this.romSliceN = n; this.rom.set(this.rom64.subarray(n * 0x2000, n * 0x2000 + 0x2000)); } }
   reset() {
     // a chip whose RESET pin is cut off from the RESET line misses the reset
     const rs = (c, pin) => !(pin in c.f) || c.lv[pin] === 0;
     if (rs(this.piac[0], 'RESET')) this.pia0.reset(); if (rs(this.piac[1], 'RESET')) this.pia1.reset(); if (rs(this.sioc, 'RESET')) this.sio.reset(); this.cpu.reset();
     this.pa = this.pia0.pa();               // PIA lines are inputs after reset; the bank lines float high
+    if (this.rom64) { this.romLatch = 1; this.romSlice(); }      // RESET* sets the latch: the custom half of the 27512
     this.attrLatch = 0; this.vidEna = false; this.rtc = 0;
     this.frameT = 0; this.frames = 0; this.vblank = false; this.pia0.setCB1(0);
     this.now = 0; this.lastR = 0; this.p1.fresh = true;      // T-states since reset, for the DRAM refresh bookkeeping

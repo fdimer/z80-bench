@@ -1,0 +1,10 @@
+const { m, run, show, tap, type, leave } = require('./h.js');
+run(1.5); tap('6'); run(1); show('programs');
+tap('1'); run(0.5); type('?\n'); type('d 4000\n'); type('e 5000 3E 41 CD 03 40 C9\n'); type('g 5000\n'); type('f 5010 501F aa\n'); type('D 5000\n'); type('i 18\n'); type('zz\n'); run(0.3); show('monitor');
+type('q\n'); run(0.3); tap('2'); run(0.3); tap('1'); run(0.2); tap('5'); run(0.5);
+m.plug(0, true); const sent = []; m.onSerial = (ch, v) => sent.push(ch + ':' + v.toString(16));
+const send = s => m.serialSend(0, [...s].map(c => c.charCodeAt(0)));
+send('Hello from the PC\r\nline 2\r\n'); run(0.5); send('\x1b=' + String.fromCharCode(32 + 10, 32 + 20) + 'at row 10 col 20\x1bT'); run(0.5);
+let big = ''; for (let i = 0; i < 40; i++) big += 'scroll line ' + i + ' ' + 'x'.repeat(50) + '\r\n'; send('\x1e' + big); run(4);
+type('ab C'); run(0.3); show('terminal 9600'); console.log('sent', sent.join(' '));
+leave(); show('after shift-esc'); tap('0'); run(1); show('main menu');
