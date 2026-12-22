@@ -670,5 +670,7 @@ function wireCass() {
 // ---------- init ----------""")
 rep("window.trsBench = { trs, cpu,", "wireCass();\nwindow.trsBench = { trs, cpu, tape,")
 
+# the on-screen keyboard (tools/osk.html, the same block in every emulator) goes at the end of the page
+i = out.rindex('</html>'); out = out[:i] + pathlib.Path(__file__).with_name('osk.html').read_text(encoding='utf-8') + out[i:]
 pathlib.Path('z80-bench.html').write_text(out, encoding='utf-8')
 print('wrote z80-bench.html', len(out))
