@@ -290,6 +290,11 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
 .osbdrive.sel .led { background: #b45309; } .osbdrive.busy .led { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
 .osbdrive .dinfo { font-size: 12px; color: var(--muted); }
 .osbkeys { font-family: var(--font-mono); font-size: 12px; color: var(--muted); }
+.osbkbd { margin-top: 10px; display: grid; gap: 4px; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.osbkbd .krow { display: flex; gap: 4px; }
+.osbkbd button { flex: 1 1 0; min-width: 0; min-height: 40px; padding: 0 2px; font-family: var(--font-mono); font-size: 13px; }
+.osbkbd button.wide { flex: 2 1 0; font-size: 10px; letter-spacing: -0.3px; } .osbkbd button.space { flex: 6 1 0; }
+.osbkbd button.down, .osbkbd button.latched { background: var(--accent, #2563eb); color: #fff; }
 .osbstate { display: grid; gap: 8px; font-size: 12.5px; }
 .osbstate .blk { background: var(--panel2); border-radius: 4px; padding: 8px 10px; }
 .osbstate .hd { font-weight: 600; margin-bottom: 3px; }
@@ -479,6 +484,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
       <section class="panel" id="pScreen">
         <h2>Screen <span class="aside" id="osbScrInfo"></span></h2>
         <canvas id="osbScreen" class="osbscreen" width="640" height="480" tabindex="0" aria-label="Osborne Executive screen: click it and type to use the keyboard"></canvas>
+        <div class="osbkbd" id="osbKbd" hidden aria-label="On-screen keyboard"></div>
         <div class="row osbbar">
           <button id="osbLoadRom" class="primary" type="button">Load ROM…</button><input type="file" id="osbRomFile" hidden>
           <button id="osbRestart" type="button" title="Reset the machine and run in real time">Power on / restart</button>
@@ -486,6 +492,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
           <button id="osbDumpVram" type="button" title="The video RAM: characters (C000h-CFFFh), then attributes (D000h-DFFFh), then the font RAM">Dump video RAM (.bin)</button>
           <label class="inline"><input type="checkbox" id="osbAlpha" checked> Alpha Lock</label>
           <label class="inline" title="The audio transducer on PB3 of the system PIA, played while the machine runs at real speed"><input type="checkbox" id="osbSound" checked> Sound <span class="muted" id="osbSpk"></span></label>
+          <label class="inline" title="Keys to tap, for a phone or tablet. Shift and Ctrl stay down for the next key"><input type="checkbox" id="osbKbdOn"> On-screen keyboard</label>
           <span class="osbkeys" id="osbKeys"></span>
         </div>
         <div class="row osbbar osbdrives">
@@ -494,7 +501,7 @@ table.mem td.b.mw { box-shadow: inset 0 0 0 1.5px var(--warn); }
           <input type="file" id="osbDiskFile" hidden>
         </div>
         <div class="msg" id="osbMsg"></div>
-        <p class="hint">Click the screen and type: your keyboard drives the Executive's key matrix through the ROM's own 60 Hz scan. Caps Lock toggles Alpha Lock, and Backspace acts as the ← key. The ROM is not included: load your own 8 KB image (execv12, CRC 70798C2F). Your browser keeps it, so you only load it once. The blue marker shows the electron beam while you step. Floppy disks: insert an ImageDisk (.imd) or Teledisk (.td0) file (or a .zip holding one) in drive A, then press RETURN at the ROM's prompt to boot from it. The lamp beside a drive lights while it is selected (its motor is then running), and brighter while the controller is busy. Disks are held in memory only: after a program has written to one, Save downloads it as a new .imd file (Teledisk disks are saved as .imd too). Disk images are not included.</p>
+        <p class="hint">Click the screen and type, or tick On-screen keyboard (it is on from the start on a phone or tablet; Shift and Ctrl there stay down for the next key): the keyboard drives the Executive's key matrix through the ROM's own 60 Hz scan. Caps Lock toggles Alpha Lock, and Backspace acts as the ← key. The ROM is not included: load your own 8 KB image (execv12, CRC 70798C2F). Your browser keeps it, so you only load it once. The blue marker shows the electron beam while you step. Floppy disks: insert an ImageDisk (.imd) or Teledisk (.td0) file (or a .zip holding one) in drive A, then press RETURN at the ROM's prompt to boot from it. The lamp beside a drive lights while it is selected (its motor is then running), and brighter while the controller is busy. Disks are held in memory only: after a program has written to one, Save downloads it as a new .imd file (Teledisk disks are saved as .imd too). Disk images are not included.</p>
       </section>
   </div>
 
@@ -1972,6 +1979,36 @@ scr.addEventListener('keydown', e => {
 });
 scr.addEventListener('keyup', e => { const k = osbKeyName(e); if (!k) return; e.preventDefault(); held.delete(k); osb.key(k, false); showKeys(); });
 scr.addEventListener('blur', () => { for (const k of held) osb.key(k, false); held.clear(); showKeys(); });
+// on-screen keyboard, for touch devices: each key presses its place in the matrix while it is held; Shift and Ctrl latch
+// for the next key (tap again to let go)
+{
+  const ROWS = [['Esc', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='], ['Tab', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '['],
+    ['Ctrl', 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ';', "'", 'Return'], ['Shift', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', ',', '.', '/', '\\'], ['Space', 'Left', 'Up', 'Down', 'Right']];
+  const LABEL = { Left: '\u2190', Right: '\u2192', Up: '\u2191', Down: '\u2193', Space: 'Space', Return: 'Ret' }, WIDE = new Set(['Esc', 'Tab', 'Ctrl', 'Shift', 'Return']);
+  const box = $('osbKbd'), latched = new Map();
+  const press = (k, on) => { if (on) held.add(k); else held.delete(k); osb.key(k, on); showKeys(); };
+  const unlatch = () => { for (const [k, b] of latched) { b.classList.remove('latched'); press(k, false); } latched.clear(); };
+  for (const row of ROWS) {
+    const div = document.createElement('div'); div.className = 'krow';
+    for (const k of row) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = LABEL[k] || k; b.setAttribute('aria-label', k);
+      if (WIDE.has(k)) b.className = 'wide'; if (k === 'Space') b.className = 'space';
+      if (k === 'Shift' || k === 'Ctrl') {
+        b.addEventListener('pointerdown', e => { e.preventDefault(); if (latched.has(k)) { latched.delete(k); b.classList.remove('latched'); press(k, false); } else { latched.set(k, b); b.classList.add('latched'); press(k, true); } });
+      } else {
+        const up = () => { if (!b.classList.contains('down')) return; b.classList.remove('down'); press(k, false); setTimeout(unlatch, 60); };   // the modifiers outlast the key by a few scans
+        b.addEventListener('pointerdown', e => { e.preventDefault(); osbAudioStart(); b.classList.add('down'); press(k, true); try { b.setPointerCapture(e.pointerId); } catch (x) {} });
+        for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) b.addEventListener(ev, up);
+      }
+      b.addEventListener('contextmenu', e => e.preventDefault());
+      div.appendChild(b);
+    }
+    box.appendChild(div);
+  }
+  const show = on => { box.hidden = !on; $('osbKbdOn').checked = on; if (!on) unlatch(); };
+  $('osbKbdOn').addEventListener('change', e => show(e.target.checked));
+  show(typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches);      // shown from the start on a phone or tablet
+}
 $('osbAlpha').onchange = () => { osb.alphaLock = $('osbAlpha').checked; };
 // ROM: loaded from a file, remembered by this browser only
 const ROM_KEY = 'osbexec.rom';
